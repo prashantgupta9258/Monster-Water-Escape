@@ -31,7 +31,7 @@ export default defineConfig(() => {
           theme_color: '#060b16',
           background_color: '#060b16',
           display: 'standalone',
-          orientation: 'any',
+          orientation: 'landscape',
           start_url: '/',
           scope: '/',
           categories: ['games', 'entertainment'],

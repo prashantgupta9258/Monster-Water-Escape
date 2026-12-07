@@ -8,6 +8,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { GameHud } from './components/GameHud';
+import { LandscapeGuard, useLandscapeEnforcement } from './components/LandscapeGuard';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { VirtualControls } from './components/VirtualControls';
@@ -56,9 +57,12 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showJoystick, setShowJoystick] = useState(true);
   const [muted, setMuted] = useState(false);
+  const { isPortraitBlocked, requestLandscapeLock } = useLandscapeEnforcement();
 
   const screenRef = useRef<GameScreen>(screen);
   screenRef.current = screen;
+  const portraitBlockedRef = useRef<boolean>(isPortraitBlocked);
+  portraitBlockedRef.current = isPortraitBlocked;
 
   // Mount Three.js engine once inside isolated canvas container
   useEffect(() => {
@@ -94,6 +98,7 @@ export default function App() {
     });
 
     engineRef.current = engine;
+    engine.setOrientationBlocked(portraitBlockedRef.current);
 
     return () => {
       engine.dispose();
@@ -101,11 +106,25 @@ export default function App() {
     };
   }, []);
 
+  // Freeze engine & pause gameplay immediately whenever a mobile/tablet device is in portrait
+  useEffect(() => {
+    engineRef.current?.setOrientationBlocked(isPortraitBlocked);
+    if (isPortraitBlocked && screenRef.current === 'playing') {
+      setScreen('paused');
+      engineRef.current?.setScreen('paused');
+    }
+  }, [isPortraitBlocked]);
+
   const startGame = useCallback(() => {
+    if (portraitBlockedRef.current) {
+      requestLandscapeLock();
+      return;
+    }
+    requestLandscapeLock();
     setVictorySummary(null);
     setScreen('playing');
     engineRef.current?.setScreen('playing');
-  }, []);
+  }, [requestLandscapeLock]);
 
   const pauseGame = useCallback(() => {
     setScreen('paused');
@@ -113,16 +132,26 @@ export default function App() {
   }, []);
 
   const resumeGame = useCallback(() => {
+    if (portraitBlockedRef.current) {
+      requestLandscapeLock();
+      return;
+    }
+    requestLandscapeLock();
     setScreen('playing');
     engineRef.current?.setScreen('playing');
-  }, []);
+  }, [requestLandscapeLock]);
 
   const playAgain = useCallback(() => {
+    if (portraitBlockedRef.current) {
+      requestLandscapeLock();
+      return;
+    }
+    requestLandscapeLock();
     setVictorySummary(null);
     engineRef.current?.resetCourse();
     setScreen('playing');
     engineRef.current?.setScreen('playing');
-  }, []);
+  }, [requestLandscapeLock]);
 
   const returnToTitle = useCallback(() => {
     setVictorySummary(null);
@@ -134,6 +163,7 @@ export default function App() {
   // Global keyboard shortcuts for Title start (Enter/Space) and Dock collapse (H)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (portraitBlockedRef.current) return;
       if (screenRef.current === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         startGame();
@@ -177,13 +207,13 @@ export default function App() {
       />
 
       {/* TITLE SCREEN OVERLAY */}
-      {screen === 'title' && (
-        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between bg-gradient-to-b from-[#040814]/82 via-[#040814]/25 to-[#040814]/88 px-6 py-8 sm:py-10">
-          <div className="mx-auto mt-2 flex max-w-2xl flex-col items-center text-center sm:mt-4">
+      {screen === 'title' && !isPortraitBlocked && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between bg-gradient-to-b from-[#040814]/82 via-[#040814]/25 to-[#040814]/88 px-6 py-4 sm:py-8">
+          <div className="mx-auto mt-1 flex max-w-2xl flex-col items-center text-center sm:mt-4">
             {/* Bespoke SVG Title Lockup */}
             <svg
               viewBox="0 0 640 156"
-              className="w-full max-w-[560px] drop-shadow-[0_6px_22px_rgba(0,0,0,0.85)]"
+              className="w-full max-w-[360px] drop-shadow-[0_6px_22px_rgba(0,0,0,0.85)] sm:max-w-[540px]"
               role="img"
               aria-label="Monster Water Escape"
             >
@@ -280,7 +310,7 @@ export default function App() {
       )}
 
       {/* ACTIVE GAMEPLAY HUD & VIRTUAL CONTROLS */}
-      {screen === 'playing' && (
+      {screen === 'playing' && !isPortraitBlocked && (
         <>
           <GameHud
             hud={hud}
@@ -302,7 +332,7 @@ export default function App() {
       )}
 
       {/* PAUSE MODAL */}
-      {screen === 'paused' && (
+      {screen === 'paused' && !isPortraitBlocked && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#040914]/78 px-4">
           <div className="w-full max-w-sm rounded-2xl border border-slate-500/30 bg-[#0a1426] p-6 shadow-2xl">
             <h2 className="font-display text-2xl font-semibold tracking-wide text-slate-100">
@@ -346,7 +376,7 @@ export default function App() {
       )}
 
       {/* VICTORY SCREEN OVERLAY */}
-      {screen === 'victory' && (
+      {screen === 'victory' && !isPortraitBlocked && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(24,18,54,0.68)_0%,rgba(4,9,20,0.92)_100%)] px-4">
           <div className="w-full max-w-md rounded-2xl border border-violet-400/40 bg-[#091224]/95 p-7 text-center shadow-[0_24px_60px_rgba(0,0,0,0.85)] sm:p-8">
             <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-violet-300/45 bg-[#1a1542] text-violet-200 shadow-lg">
@@ -416,6 +446,10 @@ export default function App() {
         </div>
       )}
       <OfflineIndicator />
+      <LandscapeGuard
+        blocked={isPortraitBlocked}
+        onRequestLock={requestLandscapeLock}
+      />
     </div>
   );
 }

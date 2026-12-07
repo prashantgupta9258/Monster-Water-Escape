@@ -99,8 +99,9 @@ export class MonsterWaterEscapeEngine {
   private onVictory?: (summary: VictorySummary) => void;
   private hooks: FutureIntegrationHooks;
 
-  // Game & camera state (supports both First-Person and Top-Down modes)
+  // Game & camera state (First-Person mode)
   private screen: GameScreen = 'title';
+  private orientationBlocked = false;
   private cameraMode: CameraMode = 'firstperson';
   private cameraYaw = 0; // 0 looks toward -Z
   private fpPitch = -0.08;
@@ -424,8 +425,25 @@ export class MonsterWaterEscapeEngine {
     this.setCameraMode('firstperson');
   }
 
+  public setOrientationBlocked(blocked: boolean): void {
+    this.orientationBlocked = blocked;
+    if (blocked) {
+      this.heldKeys.clear();
+      this.joystickVec.set(0, 0);
+      this.virtualJumpHeld = false;
+      this.isPointerDragging = false;
+      this.lookPointerId = null;
+      this.audio.setPaused(true);
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock();
+      }
+    } else if (this.screen !== 'paused') {
+      this.audio.setPaused(false);
+    }
+  }
+
   public setJoystickInput(x: number, y: number): void {
-    if (this.screen !== 'playing' || this.playerCaught) {
+    if (this.orientationBlocked || this.screen !== 'playing' || this.playerCaught) {
       this.joystickVec.set(0, 0);
       return;
     }
@@ -437,13 +455,13 @@ export class MonsterWaterEscapeEngine {
   }
 
   public triggerJump(): void {
-    if (this.screen !== 'playing' || this.playerCaught) return;
+    if (this.orientationBlocked || this.screen !== 'playing' || this.playerCaught) return;
     this.audio.unlock();
     this.jumpBufferTimer = JUMP_BUFFER_TIME;
   }
 
   public setVirtualJumpHeld(held: boolean): void {
-    if (this.screen !== 'playing' || this.playerCaught) {
+    if (this.orientationBlocked || this.screen !== 'playing' || this.playerCaught) {
       this.virtualJumpHeld = false;
       return;
     }
@@ -554,6 +572,8 @@ export class MonsterWaterEscapeEngine {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (this.orientationBlocked) return;
+
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
       e.preventDefault();
     }
@@ -601,7 +621,7 @@ export class MonsterWaterEscapeEngine {
   }
 
   private handlePointerDown(e: PointerEvent): void {
-    if (this.screen !== 'playing') return;
+    if (this.orientationBlocked || this.screen !== 'playing') return;
     this.audio.unlock();
 
     // Ignore secondary touches while another finger is already steering camera look
@@ -709,6 +729,11 @@ export class MonsterWaterEscapeEngine {
     const rawDt = Math.max(0.001, (now - this.lastTimestamp) / 1000);
     this.lastTimestamp = now;
     const dt = Math.min(rawDt, 0.05);
+
+    if (this.orientationBlocked) {
+      this.frameId = requestAnimationFrame((ts) => this.tick(ts));
+      return;
+    }
 
     if (this.screen !== 'paused') {
       this.elapsed += dt;
