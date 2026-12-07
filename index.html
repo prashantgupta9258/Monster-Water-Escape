@@ -34,6 +34,18 @@
   </head>
   <body class="bg-[#060b16] text-slate-100 overflow-hidden select-none">
     <div id="root"></div>
+    <script>
+      window.__deferredInstallPrompt = null;
+      window.__pwaInstalled = false;
+      window.addEventListener('beforeinstallprompt', function (e) {
+        e.preventDefault();
+        window.__deferredInstallPrompt = e;
+      });
+      window.addEventListener('appinstalled', function () {
+        window.__deferredInstallPrompt = null;
+        window.__pwaInstalled = true;
+      });
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

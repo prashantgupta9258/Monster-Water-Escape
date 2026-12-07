@@ -362,6 +362,8 @@ export default function App() {
                 <span>Restart Course</span>
               </button>
 
+              <PWAInstallButton variant="modal" />
+
               <button
                 type="button"
                 onClick={returnToTitle}

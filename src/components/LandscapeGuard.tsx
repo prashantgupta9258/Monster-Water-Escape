@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RotateCw, Smartphone } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 function detectMobileOrTablet(): boolean {
   if (typeof window === 'undefined') return false;
@@ -124,14 +125,18 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({
           screen sideways to continue playing.
         </p>
 
-        <button
-          type="button"
-          onClick={onRequestLock}
-          className="mt-6 flex w-full items-center justify-center gap-2 rounded-xl border border-sky-300/45 bg-[#152d52] px-5 py-3 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-[#1e3d6e] active:scale-[0.98]"
-        >
-          <RotateCw className="h-4 w-4" />
-          <span>Switch to Landscape</span>
-        </button>
+        <div className="mt-6 flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={onRequestLock}
+            className="flex w-full items-center justify-center gap-2 rounded-xl border border-sky-300/45 bg-[#152d52] px-5 py-3 text-sm font-semibold text-white shadow-lg transition-colors hover:bg-[#1e3d6e] active:scale-[0.98]"
+          >
+            <RotateCw className="h-4 w-4" />
+            <span>Switch to Landscape</span>
+          </button>
+
+          <PWAInstallButton variant="modal" />
+        </div>
       </div>
     </div>
   );
