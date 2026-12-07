@@ -1,0 +1,1645 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GameAudio } from './audio';
+import { START_SPAWN, WATER_CONFIG } from './mapData';
+import { WaterMonster } from './monster';
+import { createPlayerRig, PlayerRig } from './playerModel';
+import { createProceduralTextures, ProceduralTextureSet } from './textures';
+import {
+  CameraMode,
+  FutureIntegrationHooks,
+  GameScreen,
+  HudSnapshot,
+  RuntimeLadder,
+  RuntimePlatform,
+  VictorySummary,
+} from './types';
+import { buildHorrorObbyWorld, BuiltWorld } from './worldBuilder';
+
+const PLAYER_RADIUS = 0.44;
+const PLAYER_HEIGHT = 1.85;
+const MOVE_SPEED = 8.8;
+const WATER_MOVE_SPEED = 5.0;
+const JUMP_VELOCITY = 11.6;
+const GRAVITY = 28.5;
+const COYOTE_TIME = 0.13;
+const JUMP_BUFFER_TIME = 0.13;
+
+// Pre-allocated math scratch objects (zero per-frame GC allocations)
+const _moveDir = new THREE.Vector3();
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _camTarget = new THREE.Vector3();
+const _camGoal = new THREE.Vector3();
+const _lookAt = new THREE.Vector3();
+const _splashPos = new THREE.Vector3();
+
+function detectSoftwareGl(): boolean {
+  try {
+    const probeCanvas = document.createElement('canvas');
+    const gl = probeCanvas.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) ?? '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+function pointOnPlatformXZ(
+  px: number,
+  pz: number,
+  platform: RuntimePlatform,
+  margin: number,
+): boolean {
+  const dx = px - platform.currentPos.x;
+  const dz = pz - platform.currentPos.z;
+
+  if (platform.def.shape === 'box') {
+    return (
+      Math.abs(dx) <= platform.halfWidth + margin &&
+      Math.abs(dz) <= platform.halfDepth + margin
+    );
+  }
+  const r = platform.radius + margin;
+  return dx * dx + dz * dz <= r * r;
+}
+
+export interface EngineOptions {
+  container: HTMLElement;
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onCameraModeChange: (mode: CameraMode) => void;
+  onPauseRequest: () => void;
+  onVictory?: (summary: VictorySummary) => void;
+  hooks?: FutureIntegrationHooks;
+}
+
+export class MonsterWaterEscapeEngine {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private textures: ProceduralTextureSet;
+  private world: BuiltWorld;
+  private playerRig: PlayerRig;
+  private monster: WaterMonster;
+  private audio: GameAudio;
+  private isSoftwareGl: boolean;
+  private envRenderTarget: THREE.WebGLRenderTarget;
+
+  private onHudUpdate: (snapshot: HudSnapshot) => void;
+  private onCameraModeChange: (mode: CameraMode) => void;
+  private onPauseRequest: () => void;
+  private onVictory?: (summary: VictorySummary) => void;
+  private hooks: FutureIntegrationHooks;
+
+  // Game & camera state (supports both First-Person and Top-Down modes)
+  private screen: GameScreen = 'title';
+  private cameraMode: CameraMode = 'firstperson';
+  private cameraYaw = 0; // 0 looks toward -Z
+  private fpPitch = -0.08;
+  private topDownOrbitAngle = 0;
+  private shakeIntensity = 0;
+  private walkBobPhase = 0;
+
+  // Player physics state
+  private playerPos = new THREE.Vector3(...START_SPAWN.position);
+  private playerVel = new THREE.Vector3();
+  private playerYaw = START_SPAWN.yaw;
+  private grounded = true;
+  private groundedPlatform: RuntimePlatform | null = null;
+  private inWater = false;
+  private playerCaught = false;
+  private activeLadder: RuntimeLadder | null = null;
+  private ladderCooldown = 0;
+  private virtualJumpHeld = false;
+  private coyoteTimer = 0;
+  private jumpBufferTimer = 0;
+  private squashY = 1.0;
+  private footstepAccum = 0;
+
+  // Checkpoints, Portal & Run Stats state
+  private activeCheckpointIndex: 0 | 1 | 2 = 0;
+  private activeSpawnPos = new THREE.Vector3(...START_SPAWN.position);
+  private activeSpawnYaw = START_SPAWN.yaw;
+  private activeSpawnPlatformId = 'start_platform';
+  private checkpointsReached = new Set<number>();
+  private portalReached = false;
+  private runTimeSeconds = 0;
+  private catchesCount = 0;
+  private bannerMessage: string | null = null;
+  private bannerTone: HudSnapshot['bannerTone'] = 'info';
+  private bannerTimer = 0;
+
+  // Water splash visual burst ring
+  private splashRing: THREE.Mesh;
+  private splashAge = 99;
+
+  // Input state (separate held keys vs edge-triggered actions + joystick vector)
+  private heldKeys = new Set<string>();
+  private joystickVec = new THREE.Vector2(0, 0);
+  private isPointerDragging = false;
+  private lookPointerId: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private pointerLocked = false;
+
+  // Loop & timing
+  private frameId = 0;
+  private disposed = false;
+  private lastTimestamp = 0;
+  private elapsed = 0;
+  private hudEmitAccum = 0;
+
+  // Bound event listeners for clean teardown
+  private boundResize: () => void;
+  private boundKeyDown: (e: KeyboardEvent) => void;
+  private boundKeyUp: (e: KeyboardEvent) => void;
+  private boundBlur: () => void;
+  private boundVisibilityChange: () => void;
+  private boundPointerDown: (e: PointerEvent) => void;
+  private boundPointerMove: (e: PointerEvent) => void;
+  private boundPointerUp: (e: PointerEvent) => void;
+  private boundPointerLockChange: () => void;
+  private boundContextLost: (e: Event) => void;
+
+  constructor(options: EngineOptions) {
+    this.container = options.container;
+    this.onHudUpdate = options.onHudUpdate;
+    this.onCameraModeChange = options.onCameraModeChange;
+    this.onPauseRequest = options.onPauseRequest;
+    this.onVictory = options.onVictory;
+    const externalOnWaterSplash = options.hooks?.onWaterSplash;
+    this.hooks = {
+      ...options.hooks,
+      onWaterSplash: (position, intensity) => {
+        if (this.screen === 'playing' && !this.playerCaught) {
+          this.monster.onWaterSplash(position);
+        }
+        externalOnWaterSplash?.(position, intensity);
+      },
+    };
+
+    this.isSoftwareGl = detectSoftwareGl();
+    this.audio = new GameAudio();
+
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    const isTouchMobile =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches ||
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
+    const maxDpr = isTouchMobile ? 1.5 : 2;
+    this.renderer.setSize(width, height);
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr),
+    );
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+
+    // Procedural Studio RoomEnvironment IBL so water, iron, and stone catch realistic reflections
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envRenderTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.48;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.14, 520);
+
+    this.textures = createProceduralTextures(
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
+    this.world = buildHorrorObbyWorld(this.scene, this.textures, this.isSoftwareGl);
+
+    this.playerRig = createPlayerRig();
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.setFirstPersonMode(false);
+    this.scene.add(this.playerRig.root);
+    this.groundedPlatform = this.findPlatformById(this.activeSpawnPlatformId);
+
+    // Part 2: Spawn the quadrupedal water horror monster inside WATER_CONFIG.monsterPatrolBounds
+    this.monster = new WaterMonster(this.world.platforms, this.world.solidColliders, {
+      onChaseStarted: () => {
+        if (this.screen !== 'playing') return;
+        this.audio.playMonsterChaseWarning();
+        this.showBanner(
+          'Monster Heard Your Splash — Climb onto a Safe Block!',
+          'danger',
+          3.4,
+        );
+      },
+      onSafeCooldownStarted: () => {
+        if (this.screen !== 'playing') return;
+        this.showBanner(
+          'Safe on Block — Monster cooling down for 5 seconds',
+          'info',
+          2.6,
+        );
+      },
+      onCooldownFinished: () => {
+        if (this.screen !== 'playing') return;
+        this.showBanner('Monster returned to patrolling the water', 'info', 2.2);
+      },
+      onPlayerCaught: () => {
+        if (this.playerCaught || this.screen !== 'playing') return;
+        this.playerCaught = true;
+        this.catchesCount += 1;
+        this.playerVel.set(0, 0, 0);
+        this.heldKeys.clear();
+        this.joystickVec.set(0, 0);
+        this.virtualJumpHeld = false;
+        this.shakeIntensity = 0.65;
+        this.audio.playMonsterAttack();
+        this.bannerMessage = null;
+        this.bannerTimer = 0;
+        this.emitHud();
+      },
+      onAttackComplete: () => {
+        if (this.screen !== 'playing') return;
+        this.playerCaught = false;
+        this.respawnAtActiveCheckpoint();
+        this.monster.triggerReset(this.activeSpawnPos);
+        this.emitHud();
+      },
+      onMonsterStep: (proximity) => {
+        if (this.screen === 'playing') {
+          this.audio.playMonsterStep(proximity);
+        }
+      },
+    });
+    this.scene.add(this.monster.rig.root);
+
+    // Expanding water splash ring effect when entering the dark water
+    this.splashRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.35, 0.55, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0x93c5fd,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.splashRing.rotation.x = -Math.PI / 2;
+    this.splashRing.position.y = WATER_CONFIG.surfaceY + 0.08;
+    this.scene.add(this.splashRing);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Initial camera placement for Title Screen live orbit
+    this.updateTitleCamera(0, 1);
+
+    // Bind events
+    this.boundResize = this.handleResize.bind(this);
+    this.boundKeyDown = this.handleKeyDown.bind(this);
+    this.boundKeyUp = this.handleKeyUp.bind(this);
+    this.boundBlur = this.handleWindowBlur.bind(this);
+    this.boundVisibilityChange = this.handleVisibilityChange.bind(this);
+    this.boundPointerDown = this.handlePointerDown.bind(this);
+    this.boundPointerMove = this.handlePointerMove.bind(this);
+    this.boundPointerUp = this.handlePointerUp.bind(this);
+    this.boundPointerLockChange = this.handlePointerLockChange.bind(this);
+    this.boundContextLost = (e: Event) => e.preventDefault();
+
+    window.addEventListener('resize', this.boundResize);
+    window.addEventListener('orientationchange', this.boundResize);
+    window.visualViewport?.addEventListener('resize', this.boundResize);
+    window.addEventListener('keydown', this.boundKeyDown);
+    window.addEventListener('keyup', this.boundKeyUp);
+    window.addEventListener('blur', this.boundBlur);
+    document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    document.addEventListener('pointerlockchange', this.boundPointerLockChange);
+
+    const dom = this.renderer.domElement;
+    dom.addEventListener('pointerdown', this.boundPointerDown);
+    window.addEventListener('pointermove', this.boundPointerMove);
+    window.addEventListener('pointerup', this.boundPointerUp);
+    window.addEventListener('pointercancel', this.boundPointerUp);
+    dom.addEventListener('webglcontextlost', this.boundContextLost);
+
+    this.emitHud();
+    this.lastTimestamp = performance.now();
+    this.scheduleNextFrame();
+  }
+
+  private findPlatformById(id: string): RuntimePlatform | null {
+    for (let i = 0; i < this.world.platforms.length; i++) {
+      if (this.world.platforms[i].def.id === id) {
+        return this.world.platforms[i];
+      }
+    }
+    return null;
+  }
+
+  private snapTopDownCamera(): void {
+    this.camera.position.set(
+      this.playerPos.x + Math.sin(this.topDownOrbitAngle) * 12.2,
+      this.playerPos.y + 16.0,
+      this.playerPos.z + Math.cos(this.topDownOrbitAngle) * 12.2,
+    );
+    _camTarget.set(
+      this.playerPos.x - Math.sin(this.topDownOrbitAngle) * 2.1,
+      this.playerPos.y + 0.85,
+      this.playerPos.z - Math.cos(this.topDownOrbitAngle) * 2.1,
+    );
+    this.camera.lookAt(_camTarget);
+  }
+
+  public setScreen(screen: GameScreen): void {
+    const prevScreen = this.screen;
+    this.screen = screen;
+
+    if (screen === 'playing') {
+      this.audio.unlock();
+      this.audio.setPaused(false);
+      this.audio.setAmbientLevel(0.15);
+      this.playerRig.setFirstPersonMode(this.cameraMode === 'firstperson');
+      // Snap camera smoothly behind player when entering from Title or Victory
+      if (prevScreen !== 'paused') {
+        if (this.cameraMode === 'topdown') {
+          this.snapTopDownCamera();
+        } else {
+          this.cameraYaw = this.playerYaw;
+          this.fpPitch = -0.08;
+        }
+      }
+    } else {
+      this.heldKeys.clear();
+      this.joystickVec.set(0, 0);
+      this.virtualJumpHeld = false;
+      this.isPointerDragging = false;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock();
+      }
+      if (screen === 'paused') {
+        this.audio.setPaused(true);
+      } else if (screen === 'title') {
+        this.playerRig.setFirstPersonMode(false);
+        this.audio.setPaused(false);
+        this.audio.setAmbientLevel(0.08);
+      } else if (screen === 'victory') {
+        this.playerRig.setFirstPersonMode(false);
+        this.playerVel.set(0, 0, 0);
+        this.audio.setPaused(false);
+        this.audio.setAmbientLevel(0.06);
+        this.monster.calmForVictory();
+      }
+    }
+    this.emitHud();
+  }
+
+  public setCameraMode(_mode: CameraMode): void {
+    this.cameraMode = 'firstperson';
+    this.cameraYaw = this.playerYaw;
+    this.fpPitch = -0.08;
+    this.playerRig.setFirstPersonMode(
+      this.screen !== 'title' && this.screen !== 'victory',
+    );
+    this.onCameraModeChange('firstperson');
+    this.emitHud();
+  }
+
+  public toggleCameraMode(): void {
+    // Top-down view removed — keep First-Person camera mode active
+    this.setCameraMode('firstperson');
+  }
+
+  public setJoystickInput(x: number, y: number): void {
+    if (this.screen !== 'playing' || this.playerCaught) {
+      this.joystickVec.set(0, 0);
+      return;
+    }
+    // x: -1 (left) to +1 (right), y: -1 (up/forward) to +1 (down/back)
+    this.joystickVec.set(
+      THREE.MathUtils.clamp(x, -1, 1),
+      THREE.MathUtils.clamp(y, -1, 1),
+    );
+  }
+
+  public triggerJump(): void {
+    if (this.screen !== 'playing' || this.playerCaught) return;
+    this.audio.unlock();
+    this.jumpBufferTimer = JUMP_BUFFER_TIME;
+  }
+
+  public setVirtualJumpHeld(held: boolean): void {
+    if (this.screen !== 'playing' || this.playerCaught) {
+      this.virtualJumpHeld = false;
+      return;
+    }
+    this.virtualJumpHeld = held;
+    if (held) {
+      this.triggerJump();
+    }
+  }
+
+  public respawnAtActiveCheckpoint(silent = false): void {
+    if (this.playerCaught) return;
+    if (!silent) {
+      this.audio.unlock();
+    }
+
+    const spawnPlatform = this.findPlatformById(this.activeSpawnPlatformId);
+    this.playerPos.copy(this.activeSpawnPos);
+    if (spawnPlatform) {
+      this.playerPos.y = spawnPlatform.currentPos.y;
+    }
+    this.playerVel.set(0, 0, 0);
+    this.heldKeys.clear();
+    this.joystickVec.set(0, 0);
+    this.virtualJumpHeld = false;
+    this.playerYaw = this.activeSpawnYaw;
+    this.cameraYaw = this.activeSpawnYaw;
+    this.topDownOrbitAngle = this.activeSpawnYaw;
+    this.fpPitch = -0.08;
+    this.inWater = false;
+    this.activeLadder = null;
+    this.ladderCooldown = 0;
+    this.grounded = spawnPlatform !== null;
+    this.groundedPlatform = spawnPlatform;
+    this.coyoteTimer = COYOTE_TIME;
+    this.jumpBufferTimer = 0;
+    this.squashY = 1.0;
+
+    this.resolveSolidColliders();
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerYaw;
+    if (this.cameraMode === 'topdown' && this.screen === 'playing') {
+      this.snapTopDownCamera();
+    }
+
+    if (!silent) {
+      this.showBanner(
+        this.activeCheckpointIndex === 0
+          ? 'Returned to Starting Platform'
+          : `Returned to Checkpoint ${this.activeCheckpointIndex}`,
+        'info',
+        2.1,
+      );
+    } else {
+      this.emitHud();
+    }
+  }
+
+  public resetCourse(): void {
+    this.playerCaught = false;
+    this.activeCheckpointIndex = 0;
+    this.activeSpawnPos.set(...START_SPAWN.position);
+    this.activeSpawnYaw = START_SPAWN.yaw;
+    this.activeSpawnPlatformId = 'start_platform';
+    this.checkpointsReached.clear();
+    this.portalReached = false;
+    this.runTimeSeconds = 0;
+    this.catchesCount = 0;
+    this.bannerMessage = null;
+    this.bannerTimer = 0;
+    this.shakeIntensity = 0;
+
+    for (const cp of this.world.checkpoints) {
+      cp.activated = false;
+      cp.padMat.emissiveIntensity = 0.9;
+      cp.crystalMat.emissiveIntensity = 2.2;
+    }
+    this.world.portal.entered = false;
+    this.respawnAtActiveCheckpoint(true);
+    this.monster.triggerReset(this.activeSpawnPos, true);
+    this.emitHud();
+  }
+
+  public setMuted(muted: boolean): void {
+    this.audio.setMuted(muted);
+  }
+
+  public isMuted(): boolean {
+    return this.audio.isMuted();
+  }
+
+  private showBanner(
+    message: string,
+    tone: HudSnapshot['bannerTone'],
+    duration = 3.2,
+  ): void {
+    this.bannerMessage = message;
+    this.bannerTone = tone;
+    this.bannerTimer = duration;
+    this.emitHud();
+  }
+
+  private handleResize(): void {
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      e.preventDefault();
+    }
+
+    if (e.code === 'Escape' && !e.repeat) {
+      if (this.screen === 'playing' || this.screen === 'paused') {
+        this.onPauseRequest();
+      }
+      return;
+    }
+
+    if (this.screen !== 'playing' || this.playerCaught) return;
+
+    this.audio.unlock();
+    this.heldKeys.add(e.code);
+
+    if (!e.repeat) {
+      if (e.code === 'Space') {
+        this.jumpBufferTimer = JUMP_BUFFER_TIME;
+      } else if (e.code === 'KeyR') {
+        this.respawnAtActiveCheckpoint();
+      }
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.heldKeys.delete(e.code);
+  }
+
+  private handleWindowBlur(): void {
+    this.heldKeys.clear();
+    this.joystickVec.set(0, 0);
+    this.virtualJumpHeld = false;
+    this.isPointerDragging = false;
+    this.lookPointerId = null;
+  }
+
+  private handleVisibilityChange(): void {
+    if (document.hidden) {
+      this.handleWindowBlur();
+      if (this.screen === 'playing') {
+        this.onPauseRequest();
+      }
+    }
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (this.screen !== 'playing') return;
+    this.audio.unlock();
+
+    // Ignore secondary touches while another finger is already steering camera look
+    if (this.lookPointerId !== null && e.pointerId !== this.lookPointerId) {
+      return;
+    }
+
+    this.isPointerDragging = true;
+    this.lookPointerId = e.pointerId;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    // Request pointer lock on desktop mouse only (mobile/Android touch uses smooth dual-thumb drag-look)
+    if (
+      this.cameraMode === 'firstperson' &&
+      e.pointerType === 'mouse' &&
+      document.pointerLockElement !== this.renderer.domElement
+    ) {
+      try {
+        this.renderer.domElement.requestPointerLock?.();
+      } catch {
+        // Fallback drag-look works seamlessly when pointer lock isn't available
+      }
+    }
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    if (this.screen !== 'playing') return;
+
+    let dx = 0;
+    let dy = 0;
+    const isTouch = e.pointerType !== 'mouse';
+
+    if (this.pointerLocked && this.cameraMode === 'firstperson') {
+      dx = e.movementX;
+      dy = e.movementY;
+    } else if (this.isPointerDragging && e.pointerId === this.lookPointerId) {
+      dx = e.clientX - this.lastPointerX;
+      dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+    } else {
+      return;
+    }
+
+    if (this.cameraMode === 'firstperson') {
+      const yawSens = isTouch ? 0.0056 : 0.0042;
+      const pitchSens = isTouch ? 0.0048 : 0.0036;
+      this.cameraYaw -= dx * yawSens;
+      this.fpPitch = THREE.MathUtils.clamp(
+        this.fpPitch - dy * pitchSens,
+        -1.22,
+        1.15,
+      );
+      this.playerYaw = this.cameraYaw;
+    } else {
+      this.topDownOrbitAngle -= dx * 0.0055;
+    }
+  }
+
+  private handlePointerUp(e: PointerEvent): void {
+    if (this.lookPointerId !== null && e.pointerId !== this.lookPointerId) {
+      return;
+    }
+    this.isPointerDragging = false;
+    this.lookPointerId = null;
+  }
+
+  private handlePointerLockChange(): void {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed) return;
+
+    if (this.isSoftwareGl) {
+      this.frameId = requestAnimationFrame((now) => this.tick(now));
+    } else {
+      this.frameId = requestAnimationFrame((now) => this.tick(now));
+    }
+  }
+
+  private afterSoftwareDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || typeof gl.fenceSync !== 'function') {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick(now: number): void {
+    if (this.disposed) return;
+
+    const rawDt = Math.max(0.001, (now - this.lastTimestamp) / 1000);
+    this.lastTimestamp = now;
+    const dt = Math.min(rawDt, 0.05);
+
+    if (this.screen !== 'paused') {
+      this.elapsed += dt;
+      this.world.update(this.elapsed, dt);
+
+      // Update splash ring animation
+      if (this.splashAge < 1.1) {
+        this.splashAge += dt;
+        const t = Math.min(1, this.splashAge / 0.85);
+        const scale = 1 + t * 5.2;
+        this.splashRing.scale.set(scale, scale, 1);
+        (this.splashRing.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.72;
+      } else {
+        (this.splashRing.material as THREE.MeshBasicMaterial).opacity = 0;
+      }
+
+      // Banner timer decay
+      if (this.bannerTimer > 0) {
+        this.bannerTimer -= dt;
+        if (this.bannerTimer <= 0) {
+          this.bannerMessage = null;
+          this.emitHud();
+        }
+      }
+    }
+
+    if (this.screen === 'title') {
+      this.updateTitleCamera(this.elapsed, dt);
+      this.playerRig.setFirstPersonMode(false);
+      this.playerRig.updateAnimation(dt, 0, true, false, 1);
+      // Monster roams peacefully in water on title screen without chasing or attacking
+      this.monster.update({
+        dt,
+        elapsed: this.elapsed,
+        activeGameplay: false,
+        playerPos: this.playerPos,
+        playerInWater: false,
+        playerInSafeZone: true,
+      });
+    } else if (this.screen === 'playing') {
+      if (!this.playerCaught) {
+        this.runTimeSeconds += dt;
+        this.stepPlayerPhysics(dt);
+        this.checkTriggers(dt);
+      } else {
+        this.playerRig.setFirstPersonMode(this.cameraMode === 'firstperson');
+        this.playerRig.updateAnimation(dt, 0, false, this.inWater, 1, false, 0, {
+          verticalVel: 0,
+          justLanded: false,
+          caught: true,
+        });
+      }
+      // Re-check screen in case checkTriggers transitioned into 'victory'
+      if (this.screen === 'playing') {
+        this.monster.update({
+          dt,
+          elapsed: this.elapsed,
+          activeGameplay: true,
+          playerPos: this.playerPos,
+          playerInWater: this.inWater,
+          playerInSafeZone: this.isPlayerInSafeZone(),
+        });
+        this.updateActiveCamera(dt);
+      } else {
+        this.updateVictoryCamera(this.elapsed);
+      }
+    } else if (this.screen === 'victory') {
+      this.playerRig.setFirstPersonMode(false);
+      this.playerRig.updateAnimation(dt, 0, true, false, 1);
+      // Monster peacefully wanders in water below, never chasing or attacking
+      this.monster.update({
+        dt,
+        elapsed: this.elapsed,
+        activeGameplay: false,
+        playerPos: this.playerPos,
+        playerInWater: false,
+        playerInSafeZone: true,
+      });
+      this.updateVictoryCamera(this.elapsed);
+    }
+
+    // Periodic lightweight HUD sync (elevation, timer, cooldown)
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.14 && this.screen === 'playing') {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterSoftwareDraw(() => {
+        if (!this.disposed) {
+          this.tick(performance.now());
+        }
+      });
+    } else {
+      this.frameId = requestAnimationFrame((ts) => this.tick(ts));
+    }
+  }
+
+  private updateTitleCamera(elapsed: number, _dt: number): void {
+    // Low-angle Poolrooms orbit showcasing the tan tiled blocks, green water, and towering climbable pillar spiral
+    const angle = elapsed * 0.14 - 0.25;
+    const camX = -4 + Math.sin(angle) * 14;
+    const camZ = 46 + Math.cos(angle) * 10;
+    const camY = 8.4 + Math.sin(elapsed * 0.35) * 1.3;
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(13, 3.2, 29);
+  }
+
+  private updateVictoryCamera(elapsed: number): void {
+    const [px, py, pz] = this.world.portal.def.position;
+    const angle = elapsed * 0.38;
+    const radius = 10.5;
+    this.camera.position.set(
+      px + Math.cos(angle) * radius,
+      py + 4.8 + Math.sin(elapsed * 0.7) * 0.65,
+      pz + Math.sin(angle) * radius,
+    );
+    this.camera.lookAt(px, py + 2.2, pz);
+  }
+
+  private stepPlayerPhysics(dt: number): void {
+    // 1. Carry player with moving platform if grounded on one
+    if (this.grounded && this.groundedPlatform) {
+      this.playerPos.add(this.groundedPlatform.deltaPos);
+    }
+
+    // 2. Keyboard Q/E yaw look support for both camera modes
+    const turnInput =
+      (this.heldKeys.has('KeyQ') ? 1 : 0) - (this.heldKeys.has('KeyE') ? 1 : 0);
+    if (turnInput !== 0) {
+      if (this.cameraMode === 'firstperson') {
+        this.cameraYaw += turnInput * 2.1 * dt;
+        this.playerYaw = this.cameraYaw;
+      } else {
+        this.topDownOrbitAngle += turnInput * 1.9 * dt;
+      }
+    }
+
+    // 3. Gather movement input from Keyboard + Virtual Joystick
+    let inputX = 0;
+    let inputZ = 0;
+    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) inputZ -= 1;
+    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) inputZ += 1;
+    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) inputX -= 1;
+    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) inputX += 1;
+
+    inputX += this.joystickVec.x;
+    inputZ += this.joystickVec.y;
+
+    const inputLen = Math.hypot(inputX, inputZ);
+    if (inputLen > 1) {
+      inputX /= inputLen;
+      inputZ /= inputLen;
+    }
+
+    // Transform input relative to active camera yaw
+    const refYaw =
+      this.cameraMode === 'firstperson' ? this.cameraYaw : this.topDownOrbitAngle;
+    _forward.set(-Math.sin(refYaw), 0, -Math.cos(refYaw));
+    _right.set(Math.cos(refYaw), 0, -Math.sin(refYaw));
+
+    _moveDir
+      .set(0, 0, 0)
+      .addScaledVector(_forward, -inputZ)
+      .addScaledVector(_right, inputX);
+
+    if (this.ladderCooldown > 0) {
+      this.ladderCooldown = Math.max(0, this.ladderCooldown - dt);
+    }
+
+    const jumpHeld = this.heldKeys.has('Space') || this.virtualJumpHeld;
+
+    // 3B. Climbable Ladder Detection & Climbing Mode
+    if (!this.activeLadder && this.ladderCooldown <= 0) {
+      for (let i = 0; i < this.world.ladders.length; i++) {
+        const lad = this.world.ladders[i];
+        const dx = this.playerPos.x - (lad.def.x + lad.outwardX * 0.35);
+        const dz = this.playerPos.z - (lad.def.z + lad.outwardZ * 0.35);
+        const distSq = dx * dx + dz * dz;
+
+        if (
+          distSq <= 1.35 * 1.35 &&
+          this.playerPos.y >= lad.def.bottomY - 0.5 &&
+          this.playerPos.y <= lad.def.topY - 0.25
+        ) {
+          const towardLadder = -(_moveDir.x * lad.outwardX + _moveDir.z * lad.outwardZ);
+          if (towardLadder > 0.2 || (this.inWater && (jumpHeld || _moveDir.lengthSq() > 0.05))) {
+            this.activeLadder = lad;
+            this.inWater = false;
+            this.grounded = false;
+            this.groundedPlatform = null;
+            this.playerVel.set(0, 0, 0);
+            this.showBanner('Climbing Ladder — Hold Move or Jump to climb up', 'info', 2.2);
+            this.emitHud();
+            break;
+          }
+        }
+      }
+    }
+
+    if (this.activeLadder) {
+      const lad = this.activeLadder;
+      const towardLadder = -(_moveDir.x * lad.outwardX + _moveDir.z * lad.outwardZ);
+      let climbDir = 0;
+      if (towardLadder > 0.15 || jumpHeld || inputZ < -0.2) {
+        climbDir = 1;
+      } else if (towardLadder < -0.45 || inputZ > 0.35) {
+        climbDir = -1;
+      }
+
+      const climbSpeed = climbDir * 5.6;
+      const rungX = lad.def.x + lad.outwardX * 0.44;
+      const rungZ = lad.def.z + lad.outwardZ * 0.44;
+      const snap = 1 - Math.exp(-16 * dt);
+      this.playerPos.x = THREE.MathUtils.lerp(this.playerPos.x, rungX, snap);
+      this.playerPos.z = THREE.MathUtils.lerp(this.playerPos.z, rungZ, snap);
+      this.playerPos.y += climbSpeed * dt;
+
+      // Face inward toward the ladder rungs in Top-Down mode
+      if (this.cameraMode === 'topdown') {
+        const inwardYaw = Math.atan2(lad.outwardX, lad.outwardZ);
+        let diff = inwardYaw - this.playerYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        this.playerYaw += diff * snap;
+      }
+
+      // Rhythmic ladder rung footsteps
+      if (Math.abs(climbSpeed) > 0.5) {
+        this.footstepAccum += dt * 1.4;
+        if (this.footstepAccum >= 0.34) {
+          this.footstepAccum = 0;
+          this.audio.playFootstep();
+        }
+      }
+
+      // Reached the top of the ladder -> vault cleanly onto the platform!
+      if (this.playerPos.y >= lad.def.topY - 0.08) {
+        this.playerPos.set(lad.def.exitPoint[0], lad.def.exitPoint[1] + 0.04, lad.def.exitPoint[2]);
+        this.playerVel.set(0, 0, 0);
+        this.activeLadder = null;
+        this.ladderCooldown = 0.45;
+        this.grounded = true;
+        this.inWater = false;
+        this.squashY = 0.86;
+        this.audio.playLand(0.9);
+        this.showBanner('Back on the stone platform', 'info', 1.8);
+        this.emitHud();
+      } else if (this.playerPos.y <= WATER_CONFIG.surfaceY - 0.5 && climbDir < 0) {
+        // Climbed back down into water
+        this.activeLadder = null;
+        this.ladderCooldown = 0.45;
+        this.inWater = true;
+        this.emitHud();
+      }
+
+      this.squashY = THREE.MathUtils.damp(this.squashY, 1.0, 12, dt);
+      this.playerRig.root.position.copy(this.playerPos);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      this.playerRig.setFirstPersonMode(this.cameraMode === 'firstperson');
+      this.playerRig.updateAnimation(dt, 0, false, false, this.squashY, true, climbSpeed);
+      return;
+    }
+
+    const maxSpeed = this.inWater ? WATER_MOVE_SPEED : MOVE_SPEED;
+    const targetVx = _moveDir.x * maxSpeed;
+    const targetVz = _moveDir.z * maxSpeed;
+
+    // Snappy acceleration on stone, slightly floatier control mid-air or in water
+    const accel = this.grounded ? 18 : this.inWater ? 8 : 11;
+    const blend = 1 - Math.exp(-accel * dt);
+    this.playerVel.x = THREE.MathUtils.lerp(this.playerVel.x, targetVx, blend);
+    this.playerVel.z = THREE.MathUtils.lerp(this.playerVel.z, targetVz, blend);
+
+    // Rotate character facing direction smoothly in Top-Down mode
+    if (this.cameraMode === 'topdown' && _moveDir.lengthSq() > 0.04) {
+      const desiredYaw = Math.atan2(-_moveDir.x, -_moveDir.z);
+      let diff = desiredYaw - this.playerYaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.playerYaw += diff * (1 - Math.exp(-14 * dt));
+    }
+
+    // 4. Jump buffering + coyote time
+    if (this.grounded || this.inWater) {
+      this.coyoteTimer = COYOTE_TIME;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
+    if (this.jumpBufferTimer > 0) {
+      this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    }
+
+    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
+      this.playerVel.y = this.inWater ? JUMP_VELOCITY * 1.08 : JUMP_VELOCITY;
+      this.grounded = false;
+      this.groundedPlatform = null;
+      this.inWater = false;
+      this.coyoteTimer = 0;
+      this.jumpBufferTimer = 0;
+      this.squashY = 1.22;
+      this.audio.playJump();
+    }
+
+    // 5. Gravity & vertical integration
+    if (!this.inWater) {
+      this.playerVel.y -= GRAVITY * dt;
+      this.playerVel.y = Math.max(this.playerVel.y, -28);
+    } else {
+      // Gentle buoyancy in the dark-blue water (non-lethal in Part 1)
+      const waterRestY = WATER_CONFIG.surfaceY - 0.55;
+      const depthError = waterRestY - this.playerPos.y;
+      this.playerVel.y += depthError * 18 * dt;
+      this.playerVel.y *= Math.exp(-6 * dt);
+    }
+
+    const prevY = this.playerPos.y;
+    const prevGrounded = this.grounded;
+    const fallSpeedBeforeLanding = -this.playerVel.y;
+
+    this.playerPos.x += this.playerVel.x * dt;
+    this.playerPos.z += this.playerVel.z * dt;
+    this.playerPos.y += this.playerVel.y * dt;
+
+    // Keep player strictly inside the enclosed Poolrooms chamber walls
+    this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -70, 70);
+    this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -70, 70);
+
+    // 6. Platform solid collision (side wall push-out + top landing + underside ceiling block)
+    let landedPlatform: RuntimePlatform | null = null;
+    let bestLandY = -Infinity;
+
+    for (let i = 0; i < this.world.platforms.length; i++) {
+      const plat = this.world.platforms[i];
+      const topY = plat.currentPos.y;
+      const bottomY = topY - plat.thickness;
+
+      // Check top surface landing (swept vertical test prevents tunneling!)
+      const onFootprint = pointOnPlatformXZ(
+        this.playerPos.x,
+        this.playerPos.z,
+        plat,
+        PLAYER_RADIUS * 0.72,
+      );
+
+      if (onFootprint) {
+        const wasAbove = prevY >= topY - 0.24;
+        const nowTouching = this.playerPos.y <= topY + 0.08;
+        if (wasAbove && nowTouching && this.playerVel.y <= 0.6) {
+          if (topY > bestLandY) {
+            bestLandY = topY;
+            landedPlatform = plat;
+          }
+          continue;
+        }
+
+        // Underside ceiling hit if jumping up beneath a higher platform
+        const headPrev = prevY + PLAYER_HEIGHT;
+        const headNow = this.playerPos.y + PLAYER_HEIGHT;
+        if (headPrev <= bottomY + 0.15 && headNow >= bottomY && this.playerVel.y > 0) {
+          this.playerPos.y = bottomY - PLAYER_HEIGHT;
+          this.playerVel.y = 0;
+          continue;
+        }
+      }
+
+      // Horizontal side collision + Low-Ledge Mantle strictly for low water-adjacent platforms
+      if (this.playerPos.y + PLAYER_HEIGHT > bottomY + 0.08 && this.playerPos.y < topY - 0.16) {
+        const dx = this.playerPos.x - plat.currentPos.x;
+        const dz = this.playerPos.z - plat.currentPos.z;
+        const canMantle =
+          !this.grounded &&
+          topY <= 1.45 &&
+          this.playerVel.y > -2.0 &&
+          topY - this.playerPos.y <= 1.15 &&
+          _moveDir.lengthSq() > 0.04;
+
+        if (plat.def.shape === 'box') {
+          const clampX = THREE.MathUtils.clamp(dx, -plat.halfWidth, plat.halfWidth);
+          const clampZ = THREE.MathUtils.clamp(dz, -plat.halfDepth, plat.halfDepth);
+          const offX = dx - clampX;
+          const offZ = dz - clampZ;
+          const distSq = offX * offX + offZ * offZ;
+
+          if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+            const pushInward = -(_moveDir.x * offX + _moveDir.z * offZ);
+            if (canMantle && pushInward > 0.01) {
+              const dist = Math.sqrt(Math.max(0.0001, distSq));
+              this.playerPos.x -= (offX / dist) * 0.42;
+              this.playerPos.z -= (offZ / dist) * 0.42;
+              bestLandY = Math.max(bestLandY, topY);
+              landedPlatform = plat;
+              this.audio.playJump();
+              continue;
+            }
+
+            if (distSq > 0.0001) {
+              const dist = Math.sqrt(distSq);
+              const nx = offX / dist;
+              const nz = offZ / dist;
+              const push = PLAYER_RADIUS - dist;
+              this.playerPos.x += nx * push;
+              this.playerPos.z += nz * push;
+              const vn = this.playerVel.x * nx + this.playerVel.z * nz;
+              if (vn < 0) {
+                this.playerVel.x -= vn * nx;
+                this.playerVel.z -= vn * nz;
+              }
+            } else {
+              const penX = plat.halfWidth - Math.abs(dx);
+              const penZ = plat.halfDepth - Math.abs(dz);
+              if (penX < penZ) {
+                const s = dx >= 0 ? 1 : -1;
+                this.playerPos.x += s * (penX + PLAYER_RADIUS);
+                if (this.playerVel.x * s < 0) this.playerVel.x = 0;
+              } else {
+                const s = dz >= 0 ? 1 : -1;
+                this.playerPos.z += s * (penZ + PLAYER_RADIUS);
+                if (this.playerVel.z * s < 0) this.playerVel.z = 0;
+              }
+            }
+          }
+        } else {
+          const minDist = plat.radius + PLAYER_RADIUS;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < minDist * minDist && distSq > 0.0001) {
+            const dist = Math.sqrt(distSq);
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const pushInward = -(_moveDir.x * nx + _moveDir.z * nz);
+            if (canMantle && pushInward > 0.02) {
+              this.playerPos.x -= nx * 0.45;
+              this.playerPos.z -= nz * 0.45;
+              bestLandY = Math.max(bestLandY, topY);
+              landedPlatform = plat;
+              this.audio.playJump();
+              continue;
+            }
+
+            const push = minDist - dist;
+            this.playerPos.x += nx * push;
+            this.playerPos.z += nz * push;
+            const vn = this.playerVel.x * nx + this.playerVel.z * nz;
+            if (vn < 0) {
+              this.playerVel.x -= vn * nx;
+              this.playerVel.z -= vn * nz;
+            }
+          }
+        }
+      }
+    }
+
+    // 6B. Multi-pass solid wall, ruin, pillar, obelisk, tree, brazier & rock-crag collision solver
+    // Guarantees the player can NEVER walk, jump, or swim through any solid wall or structure!
+    this.resolveSolidColliders();
+
+    let justLanded = false;
+    if (landedPlatform) {
+      this.playerPos.y = bestLandY;
+      this.playerVel.y = 0;
+      this.grounded = true;
+      this.groundedPlatform = landedPlatform;
+      this.inWater = false;
+
+      if (!prevGrounded && fallSpeedBeforeLanding > 3.5) {
+        justLanded = true;
+        this.squashY = 0.8;
+        this.audio.playLand(fallSpeedBeforeLanding / 11);
+      }
+    } else {
+      this.grounded = false;
+      this.groundedPlatform = null;
+    }
+
+    // 7. Rotating obstacle bar collision (sweeping knockback if player doesn't jump over!)
+    for (let i = 0; i < this.world.rotators.length; i++) {
+      const rot = this.world.rotators[i];
+      const [px, py, pz] = rot.def.pivot;
+      const barY = py + rot.def.barHeightOffset;
+      const barBottom = barY - rot.def.barRadius;
+      const barTop = barY + rot.def.barRadius;
+
+      // Vertical overlap check (jumping cleanly clears the sweeping beam!)
+      if (this.playerPos.y + PLAYER_HEIGHT < barBottom || this.playerPos.y > barTop) {
+        continue;
+      }
+
+      // Check center hub spindle collision
+      const hubDx = this.playerPos.x - px;
+      const hubDz = this.playerPos.z - pz;
+      const hubMin = 0.45 + PLAYER_RADIUS;
+      const hubDistSq = hubDx * hubDx + hubDz * hubDz;
+      if (hubDistSq < hubMin * hubMin && hubDistSq > 0.0001) {
+        const d = Math.sqrt(hubDistSq);
+        const push = hubMin - d;
+        this.playerPos.x += (hubDx / d) * push;
+        this.playerPos.z += (hubDz / d) * push;
+      }
+
+      // Check each sweeping beam arm segment in XZ
+      const armCount = rot.def.arms === 4 ? 2 : 1;
+      const halfLen = rot.def.barLength * 0.5;
+      const hitRadius = rot.def.barRadius + PLAYER_RADIUS;
+
+      for (let a = 0; a < armCount; a++) {
+        const theta = rot.angle + a * (Math.PI / 2);
+        const dirX = Math.cos(theta);
+        const dirZ = -Math.sin(theta);
+
+        const relX = this.playerPos.x - px;
+        const relZ = this.playerPos.z - pz;
+        const proj = THREE.MathUtils.clamp(relX * dirX + relZ * dirZ, -halfLen, halfLen);
+
+        const closestX = px + dirX * proj;
+        const closestZ = pz + dirZ * proj;
+        const sepX = this.playerPos.x - closestX;
+        const sepZ = this.playerPos.z - closestZ;
+        const sepDistSq = sepX * sepX + sepZ * sepZ;
+
+        if (sepDistSq < hitRadius * hitRadius && Math.abs(proj) > 0.42) {
+          const sepDist = Math.sqrt(Math.max(0.0001, sepDistSq));
+          const nx = sepX / sepDist;
+          const nz = sepZ / sepDist;
+          const push = hitRadius - sepDist + 0.05;
+
+          this.playerPos.x += nx * push;
+          this.playerPos.z += nz * push;
+
+          // Tangential sweep velocity imparts realistic knockback
+          const tangX = -dirZ * Math.sign(rot.def.angularSpeed) * Math.sign(proj);
+          const tangZ = dirX * Math.sign(rot.def.angularSpeed) * Math.sign(proj);
+          this.playerVel.x = (nx * 0.55 + tangX * 0.85) * 8.5;
+          this.playerVel.z = (nz * 0.55 + tangZ * 0.85) * 8.5;
+          this.playerVel.y = Math.max(this.playerVel.y, 3.8);
+          this.grounded = false;
+          this.groundedPlatform = null;
+          this.shakeIntensity = Math.min(0.45, this.shakeIntensity + 0.24);
+          this.audio.playLand(1.6);
+        }
+      }
+    }
+
+    // Re-enforce solid wall/pillar collision after any rotating-bar knockback
+    this.resolveSolidColliders();
+
+    // 8. Dark-blue water surface entry check (non-lethal wading + monster sound hook!)
+    if (!this.grounded && this.playerPos.y <= WATER_CONFIG.surfaceY - 0.32) {
+      if (!this.inWater) {
+        this.inWater = true;
+        this.splashAge = 0;
+        this.splashRing.position.set(
+          this.playerPos.x,
+          WATER_CONFIG.surfaceY + 0.1,
+          this.playerPos.z,
+        );
+        this.audio.playSplash();
+        this.shakeIntensity = Math.min(0.3, this.shakeIntensity + 0.14);
+        this.showBanner(
+          "Don't splash the water — Climb onto a Safe Block!",
+          'water',
+          3.4,
+        );
+        _splashPos.copy(this.playerPos);
+        this.hooks.onWaterSplash?.(
+          _splashPos,
+          Math.min(1, Math.abs(this.playerVel.y) / 14),
+        );
+      }
+      if (this.playerPos.y < WATER_CONFIG.surfaceY - 0.85) {
+        this.playerPos.y = WATER_CONFIG.surfaceY - 0.85;
+      }
+    }
+
+    // 9. Relax squash-and-stretch + play stone footsteps
+    this.squashY = THREE.MathUtils.damp(this.squashY, 1.0, 12, dt);
+
+    const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+    if (this.grounded && horizSpeed > 1.8) {
+      this.footstepAccum += dt * (horizSpeed / MOVE_SPEED);
+      if (this.footstepAccum >= 0.34) {
+        this.footstepAccum = 0;
+        this.audio.playFootstep();
+      }
+    } else {
+      this.footstepAccum = 0.22;
+    }
+
+    // Sync 3D player rig transform & limb animations
+    this.playerRig.root.position.copy(this.playerPos);
+    this.playerRig.root.rotation.y = this.playerYaw;
+    this.playerRig.setFirstPersonMode(this.cameraMode === 'firstperson');
+    this.playerRig.updateAnimation(
+      dt,
+      horizSpeed,
+      this.grounded,
+      this.inWater,
+      this.squashY,
+      false,
+      0,
+      {
+        verticalVel: this.playerVel.y,
+        justLanded,
+        caught: false,
+      },
+    );
+  }
+
+  private resolveSolidColliders(): void {
+    const colliders = this.world.solidColliders;
+    const r = PLAYER_RADIUS;
+    const rSq = r * r;
+
+    // 3 solver passes guarantee rock-solid corner sliding with zero wall clipping
+    for (let iter = 0; iter < 3; iter++) {
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+
+        // Skip if player cleanly clears collider vertically
+        if (this.playerPos.y + PLAYER_HEIGHT <= c.minY + 0.05 || this.playerPos.y >= c.maxY - 0.05) {
+          continue;
+        }
+
+        const dx = this.playerPos.x - c.x;
+        const dz = this.playerPos.z - c.z;
+
+        if (c.shape === 'box') {
+          const hw = c.halfWidth ?? 0.5;
+          const hd = c.halfDepth ?? 0.5;
+          const clampX = THREE.MathUtils.clamp(dx, -hw, hw);
+          const clampZ = THREE.MathUtils.clamp(dz, -hd, hd);
+          const offX = dx - clampX;
+          const offZ = dz - clampZ;
+          const distSq = offX * offX + offZ * offZ;
+
+          if (distSq < rSq) {
+            if (distSq > 0.00001) {
+              const dist = Math.sqrt(distSq);
+              const nx = offX / dist;
+              const nz = offZ / dist;
+              const push = r - dist;
+              this.playerPos.x += nx * push;
+              this.playerPos.z += nz * push;
+              const vn = this.playerVel.x * nx + this.playerVel.z * nz;
+              if (vn < 0) {
+                this.playerVel.x -= vn * nx;
+                this.playerVel.z -= vn * nz;
+              }
+            } else {
+              // Player center is inside the box; push out along shallowest axis
+              const penX = hw - Math.abs(dx);
+              const penZ = hd - Math.abs(dz);
+              if (penX < penZ) {
+                const s = dx >= 0 ? 1 : -1;
+                this.playerPos.x += s * (penX + r);
+                if (this.playerVel.x * s < 0) this.playerVel.x = 0;
+              } else {
+                const s = dz >= 0 ? 1 : -1;
+                this.playerPos.z += s * (penZ + r);
+                if (this.playerVel.z * s < 0) this.playerVel.z = 0;
+              }
+            }
+          }
+        } else {
+          const minDist = (c.radius ?? 0.5) + r;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < minDist * minDist) {
+            let nx = 1;
+            let nz = 0;
+            let dist = 0;
+            if (distSq > 0.00001) {
+              dist = Math.sqrt(distSq);
+              nx = dx / dist;
+              nz = dz / dist;
+            }
+            const push = minDist - dist;
+            this.playerPos.x += nx * push;
+            this.playerPos.z += nz * push;
+            const vn = this.playerVel.x * nx + this.playerVel.z * nz;
+            if (vn < 0) {
+              this.playerVel.x -= vn * nx;
+              this.playerVel.z -= vn * nz;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private checkTriggers(_dt: number): void {
+    // 1. Checkpoints 1 & 2 trigger volumes (ready for future respawn integration)
+    for (let i = 0; i < this.world.checkpoints.length; i++) {
+      const cp = this.world.checkpoints[i];
+      if (cp.activated) continue;
+
+      const dx = this.playerPos.x - cp.def.position[0];
+      const dz = this.playerPos.z - cp.def.position[2];
+      const dy = Math.abs(this.playerPos.y - cp.def.position[1]);
+
+      if (dx * dx + dz * dz <= cp.def.triggerRadius * cp.def.triggerRadius && dy < 2.2) {
+        cp.activated = true;
+        cp.padMat.emissiveIntensity = 2.4;
+        cp.crystalMat.emissiveIntensity = 3.6;
+
+        this.checkpointsReached.add(cp.def.index);
+        if (cp.def.index > this.activeCheckpointIndex) {
+          this.activeCheckpointIndex = cp.def.index;
+          this.activeSpawnPos.set(...cp.def.spawnPoint);
+          this.activeSpawnYaw = cp.def.spawnYaw;
+          this.activeSpawnPlatformId = cp.def.platformId;
+        }
+
+        this.audio.playCheckpoint();
+        this.hooks.onCheckpointReached?.(cp.def);
+        this.showBanner(`${cp.def.label} Activated`, 'checkpoint', 3.0);
+        this.emitHud();
+      }
+    }
+
+    // 2. Final Glowing Portal trigger area — Complete Part 3 Victory System!
+    const portal = this.world.portal;
+    const pdx = this.playerPos.x - portal.def.position[0];
+    const pdz = this.playerPos.z - portal.def.position[2];
+    const pdy = this.playerPos.y - portal.def.position[1];
+
+    const insidePortal =
+      pdx * pdx + pdz * pdz <= portal.def.triggerRadius * portal.def.triggerRadius &&
+      pdy >= -0.6 &&
+      pdy <= portal.def.triggerHeight;
+
+    if (insidePortal && !portal.entered && !this.playerCaught && this.screen === 'playing') {
+      portal.entered = true;
+      this.portalReached = true;
+      this.playerVel.set(0, 0, 0);
+      this.heldKeys.clear();
+      this.joystickVec.set(0, 0);
+      this.virtualJumpHeld = false;
+      this.isPointerDragging = false;
+      this.bannerMessage = null;
+      this.bannerTimer = 0;
+
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock();
+      }
+
+      // Immediately disengage monster chasing/attacking & prevent any further death triggers
+      this.monster.calmForVictory();
+      this.audio.playPortalTrigger();
+      this.audio.setAmbientLevel(0.06);
+      this.screen = 'victory';
+      this.hooks.onPortalTriggered?.(portal.def);
+
+      const summary: VictorySummary = {
+        runTimeSeconds: Math.round(this.runTimeSeconds * 10) / 10,
+        checkpointsReached: this.checkpointsReached.size,
+        catchesCount: this.catchesCount,
+        cameraMode: this.cameraMode,
+      };
+      this.onVictory?.(summary);
+      this.emitHud();
+    }
+  }
+
+  private updateActiveCamera(dt: number): void {
+    // Decay camera shake
+    this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 9, dt);
+    const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
+    const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
+
+    if (this.cameraMode === 'topdown') {
+      if (this.playerCaught) {
+        // Dramatic close-in overhead framing centered between caught player and attacking monster
+        const midX = (this.playerPos.x + this.monster.position.x) * 0.5;
+        const midZ = (this.playerPos.z + this.monster.position.z) * 0.5;
+        _camGoal.set(
+          midX + Math.sin(this.topDownOrbitAngle) * 8.5,
+          this.playerPos.y + 9.2,
+          midZ + Math.cos(this.topDownOrbitAngle) * 8.5,
+        );
+        this.camera.position.set(
+          THREE.MathUtils.damp(this.camera.position.x, _camGoal.x, 8, dt) + shakeX,
+          THREE.MathUtils.damp(this.camera.position.y, _camGoal.y, 8, dt) + shakeY,
+          THREE.MathUtils.damp(this.camera.position.z, _camGoal.z, 8, dt),
+        );
+        _camTarget.set(midX, this.playerPos.y + 1.6, midZ);
+        this.camera.lookAt(_camTarget);
+        return;
+      }
+
+      // Tactical Top-Down Roblox Obby Camera with smooth exponential damping
+      const dist = 12.2;
+      const height = 16.0;
+      _camGoal.set(
+        this.playerPos.x + Math.sin(this.topDownOrbitAngle) * dist,
+        this.playerPos.y + height,
+        this.playerPos.z + Math.cos(this.topDownOrbitAngle) * dist,
+      );
+
+      const dampLambda = 7.5;
+      this.camera.position.set(
+        THREE.MathUtils.damp(this.camera.position.x, _camGoal.x, dampLambda, dt) + shakeX,
+        THREE.MathUtils.damp(this.camera.position.y, _camGoal.y, dampLambda, dt) + shakeY,
+        THREE.MathUtils.damp(this.camera.position.z, _camGoal.z, dampLambda, dt),
+      );
+
+      // Look slightly ahead of player for clear jump depth perception
+      _camTarget.set(
+        this.playerPos.x - Math.sin(this.topDownOrbitAngle) * 2.1,
+        this.playerPos.y + 0.85,
+        this.playerPos.z - Math.cos(this.topDownOrbitAngle) * 2.1,
+      );
+      this.camera.lookAt(_camTarget);
+    } else {
+      // First-Person Eye-Level Camera with subtle walk head-bob
+      const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+      if (this.grounded && horizSpeed > 1.2) {
+        this.walkBobPhase += dt * 10.5;
+      }
+      const headBob =
+        this.grounded && horizSpeed > 1.2 ? Math.sin(this.walkBobPhase) * 0.055 : 0;
+
+      this.camera.position.set(
+        this.playerPos.x + shakeX * 0.5,
+        this.playerPos.y + 1.56 + headBob + shakeY * 0.5,
+        this.playerPos.z,
+      );
+
+      if (this.playerCaught) {
+        // Lock gaze directly onto the attacking monster's towering speaker head during catch sequence
+        _lookAt.set(
+          this.monster.position.x,
+          this.monster.position.y + 2.65,
+          this.monster.position.z,
+        );
+        this.camera.lookAt(_lookAt);
+      } else {
+        const cosPitch = Math.cos(this.fpPitch);
+        _lookAt.set(
+          this.camera.position.x - Math.sin(this.cameraYaw) * cosPitch,
+          this.camera.position.y + Math.sin(this.fpPitch),
+          this.camera.position.z - Math.cos(this.cameraYaw) * cosPitch,
+        );
+        this.camera.lookAt(_lookAt);
+      }
+    }
+  }
+
+  /**
+   * Ready for Part 2+ Monster AI: returns true whenever the player is standing safely on a
+   * ceramic-tiled refuge block or elevated platform out of the water (monster cannot attack).
+   */
+  public isPlayerInSafeZone(): boolean {
+    return this.grounded && !this.inWater && this.groundedPlatform !== null;
+  }
+
+  /** Returns all designated monster-safe water refuge platforms for future AI pathfinding */
+  public getSafeZonePlatforms(): RuntimePlatform[] {
+    return this.world.platforms.filter((p) => p.def.safeFromMonster || p.def.kind !== 'moving');
+  }
+
+  private emitHud(): void {
+    const label =
+      this.activeCheckpointIndex === 0
+        ? 'Start'
+        : `Checkpoint ${this.activeCheckpointIndex}`;
+
+    this.onHudUpdate({
+      activeCheckpointIndex: this.activeCheckpointIndex,
+      activeCheckpointLabel: label,
+      checkpointsReached: Array.from(this.checkpointsReached).sort(),
+      portalReached: this.portalReached,
+      inWater: this.inWater,
+      inSafeZone: this.isPlayerInSafeZone(),
+      climbing: this.activeLadder !== null,
+      cameraMode: this.cameraMode,
+      elevation: Math.round(Math.max(0, this.playerPos.y) * 10) / 10,
+      bannerMessage: this.bannerMessage,
+      bannerTone: this.bannerTone,
+      monsterState: this.monster.getState(),
+      safeCooldownRemaining: Math.ceil(this.monster.getSafeCooldownRemaining() * 10) / 10,
+      playerCaught: this.playerCaught,
+      runTimeSeconds: Math.round(this.runTimeSeconds * 10) / 10,
+      catchesCount: this.catchesCount,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+
+    window.removeEventListener('resize', this.boundResize);
+    window.removeEventListener('orientationchange', this.boundResize);
+    window.visualViewport?.removeEventListener('resize', this.boundResize);
+    window.removeEventListener('keydown', this.boundKeyDown);
+    window.removeEventListener('keyup', this.boundKeyUp);
+    window.removeEventListener('blur', this.boundBlur);
+    document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    document.removeEventListener('pointerlockchange', this.boundPointerLockChange);
+    window.removeEventListener('pointermove', this.boundPointerMove);
+    window.removeEventListener('pointerup', this.boundPointerUp);
+    window.removeEventListener('pointercancel', this.boundPointerUp);
+
+    const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.boundPointerDown);
+    dom.removeEventListener('webglcontextlost', this.boundContextLost);
+
+    if (document.pointerLockElement === dom) {
+      document.exitPointerLock();
+    }
+
+    this.monster.dispose();
+    this.world.dispose();
+    this.playerRig.dispose();
+    this.textures.dispose();
+    this.audio.dispose();
+    this.envRenderTarget.dispose();
+    this.splashRing.geometry.dispose();
+    (this.splashRing.material as THREE.Material).dispose();
+    this.renderer.dispose();
+
+    if (dom.parentElement === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}

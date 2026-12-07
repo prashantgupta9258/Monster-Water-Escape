@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="38%" r="70%">
+      <stop offset="0%" stop-color="#112447" />
+      <stop offset="60%" stop-color="#081224" />
+      <stop offset="100%" stop-color="#050914" />
+    </radialGradient>
+    <linearGradient id="portalGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="55%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#a78bfa" />
+    </linearGradient>
+    <linearGradient id="waterGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#145369" />
+      <stop offset="100%" stop-color="#06192c" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed dark moonlit backdrop -->
+  <rect width="512" height="512" rx="96" fill="url(#bgGrad)" />
+
+  <!-- Glowing escape portal ring -->
+  <circle cx="256" cy="224" r="134" fill="none" stroke="url(#portalGrad)" stroke-width="18" opacity="0.92" />
+  <circle cx="256" cy="224" r="106" fill="none" stroke="#38bdf8" stroke-width="4" opacity="0.45" />
+
+  <!-- Crescent moon at top of portal -->
+  <g transform="translate(256, 134)">
+    <circle cx="0" cy="0" r="24" fill="#e0f2fe" />
+    <circle cx="9" cy="-6" r="20" fill="#0d1e3b" />
+  </g>
+
+  <!-- Stylized twin-horn siren silhouette rising above water -->
+  <g fill="#cbd5e1">
+    <rect x="247" y="198" width="18" height="106" rx="6" />
+    <polygon points="248,224 186,196 186,258 248,242" fill="#94a3b8" />
+    <polygon points="264,224 326,196 326,258 264,242" fill="#94a3b8" />
+    <ellipse cx="186" cy="227" rx="11" ry="31" fill="#7f1d1d" stroke="#e2e8f0" stroke-width="4" />
+    <ellipse cx="326" cy="227" rx="11" ry="31" fill="#7f1d1d" stroke="#e2e8f0" stroke-width="4" />
+  </g>
+
+  <!-- Dark emerald/blue horror water waves -->
+  <path d="M 32 322 Q 112 290 192 322 T 352 322 T 480 322 L 480 462 Q 480 480 462 480 L 50 480 Q 32 480 32 462 Z" fill="url(#waterGrad)" />
+  <path d="M 48 336 Q 124 306 204 336 T 360 336 T 464 336" fill="none" stroke="#38bdf8" stroke-width="8" stroke-linecap="round" opacity="0.85" />
+  <path d="M 84 378 Q 168 352 256 378 T 428 378" fill="none" stroke="#a78bfa" stroke-width="6" stroke-linecap="round" opacity="0.65" />
+</svg>

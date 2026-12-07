@@ -1,0 +1,8 @@
+{
+  "name": "Monster Water Escape",
+  "description": "A 3D horror survival floating-island obstacle course set over moonlit dark waters with moving platforms, rotating hazards, glowing checkpoints, and an arcane portal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

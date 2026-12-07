@@ -1,0 +1,215 @@
+import React from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Gamepad2,
+  Pause,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { HudSnapshot, MonsterState } from '../game/types';
+
+interface GameHudProps {
+  hud: HudSnapshot;
+  dockCollapsed: boolean;
+  showJoystick: boolean;
+  muted: boolean;
+  onToggleDock: () => void;
+  onRespawn: () => void;
+  onToggleJoystick: () => void;
+  onToggleMute: () => void;
+  onPause: () => void;
+}
+
+function formatRunTime(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+export const GameHud: React.FC<GameHudProps> = ({
+  hud,
+  dockCollapsed,
+  showJoystick,
+  muted,
+  onToggleDock,
+  onRespawn,
+  onToggleJoystick,
+  onToggleMute,
+  onPause,
+}) => {
+  const bannerStyle =
+    hud.bannerTone === 'danger'
+      ? 'border-red-500/65 bg-[#2a080c]/92 text-red-100'
+      : hud.bannerTone === 'checkpoint'
+        ? 'border-teal-400/45 bg-[#071c22]/90 text-teal-100'
+        : hud.bannerTone === 'portal'
+          ? 'border-violet-400/50 bg-[#140e2b]/90 text-violet-100'
+          : hud.bannerTone === 'water'
+            ? 'border-sky-400/45 bg-[#071529]/90 text-sky-100'
+            : 'border-slate-500/35 bg-[#081020]/88 text-slate-100';
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20">
+      {/* Top-Left Minimal Status Strip */}
+      <div
+        className="pointer-events-none fixed top-3 left-3.5 flex max-w-[calc(100vw-12rem)] flex-col gap-1 sm:top-4 sm:left-5 sm:max-w-none"
+        style={{
+          paddingTop: 'var(--safe-top)',
+          paddingLeft: 'var(--safe-left)',
+        }}
+      >
+        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+          <span className="font-display text-sm tracking-wide text-slate-50 sm:text-base">
+            Monster Water Escape
+          </span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className="font-mono-tabular text-xs text-slate-300">
+            {formatRunTime(hud.runTimeSeconds)}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-200 drop-shadow-[0_1px_3px_rgba(0,0,0,0.92)]">
+          <span className="font-medium text-sky-200">{hud.activeCheckpointLabel}</span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className="font-mono-tabular">
+            Checkpoints {hud.checkpointsReached.length}/2
+          </span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className="font-mono-tabular">{hud.elevation.toFixed(1)}m</span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className={hud.inWater ? 'font-semibold text-amber-300' : 'text-emerald-300'}>
+            {hud.inWater ? 'In Water' : 'Safe Block'}
+          </span>
+          {hud.monsterState === MonsterState.CHASE && (
+            <>
+              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span className="font-semibold text-red-300">Monster Chasing Splash</span>
+            </>
+          )}
+          {hud.monsterState === MonsterState.SAFE_COOLDOWN && (
+            <>
+              <span aria-hidden="true" className="text-slate-500">·</span>
+              <span className="font-mono-tabular font-medium text-sky-200">
+                Safe Cooldown {hud.safeCooldownRemaining.toFixed(1)}s
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Subtle First-Person Static Reticle */}
+      {!hud.playerCaught && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-100/75 shadow-[0_0_4px_rgba(0,0,0,0.9)]"
+        />
+      )}
+
+      {/* Caught-Player Horror Death Sequence Overlay */}
+      {hud.playerCaught && (
+        <div className="pointer-events-none fixed inset-0 z-40 flex flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(90,8,12,0.38)_0%,rgba(28,3,6,0.92)_100%)] px-6 text-center">
+          <div className="font-display text-5xl font-bold tracking-[0.22em] text-red-100 drop-shadow-[0_4px_18px_rgba(0,0,0,0.95)] sm:text-6xl">
+            CAUGHT
+          </div>
+          <p className="mt-3 text-sm font-medium tracking-wide text-red-200/90 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
+            Returning to {hud.activeCheckpointLabel}...
+          </p>
+        </div>
+      )}
+
+      {/* Event Toast Banner */}
+      {hud.bannerMessage && !hud.playerCaught && (
+        <div className="pointer-events-none fixed top-24 left-1/2 w-full max-w-md -translate-x-1/2 px-4 sm:top-5">
+          <div
+            className={`rounded-lg border px-4 py-2 text-center text-xs font-medium shadow-lg sm:text-sm ${bannerStyle}`}
+          >
+            {hud.bannerMessage}
+          </div>
+        </div>
+      )}
+
+      {/* Unified Collapsible Top-Right Control Dock (Consistent across all views/viewports) */}
+      <div
+        className="pointer-events-none fixed top-2.5 right-3 z-30 flex flex-col items-end transition-transform duration-200 sm:top-3.5 sm:right-4"
+        style={{
+          paddingTop: 'var(--safe-top)',
+          paddingRight: 'var(--safe-right)',
+          transform: dockCollapsed
+            ? 'translateY(calc(-100% + 28px + var(--safe-top)))'
+            : 'translateY(0)',
+        }}
+      >
+        <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-400/25 bg-[#07101f]/92 px-2 py-1.5 shadow-xl sm:gap-1.5 sm:px-2.5 sm:py-2">
+          {/* Return to Active Checkpoint / Start */}
+          <button
+            type="button"
+            onClick={onRespawn}
+            title="Return to active checkpoint (R)"
+            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 sm:px-3"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Respawn</span>
+          </button>
+
+          {/* Toggle On-Screen Virtual Joystick */}
+          <button
+            type="button"
+            onClick={onToggleJoystick}
+            title="Toggle on-screen joystick"
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+              showJoystick
+                ? 'bg-slate-800 text-sky-200'
+                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
+            }`}
+          >
+            <Gamepad2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Joystick</span>
+          </button>
+
+          {/* Sound Toggle */}
+          <button
+            type="button"
+            onClick={onToggleMute}
+            title={muted ? 'Unmute audio' : 'Mute audio'}
+            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+          >
+            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            <span className="hidden md:inline">{muted ? 'Muted' : 'Sound'}</span>
+          </button>
+
+          {/* Pause */}
+          <button
+            type="button"
+            onClick={onPause}
+            title="Pause (Esc)"
+            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+          >
+            <Pause className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Pause</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onToggleDock}
+          className="pointer-events-auto mt-1.5 flex items-center gap-1.5 rounded-b-md border border-slate-500/30 bg-[#07101f]/90 px-3 py-1 text-xs font-medium text-slate-300 transition-colors hover:border-slate-400/50 hover:text-white whitespace-nowrap shrink-0"
+        >
+          {dockCollapsed ? (
+            <>
+              <ChevronDown className="h-3.5 w-3.5" />
+              <span>Show Controls</span>
+            </>
+          ) : (
+            <>
+              <ChevronUp className="h-3.5 w-3.5" />
+              <span>Hide Controls</span>
+            </>
+          )}
+        </button>
+      </div>
+    </div>
+  );
+};
