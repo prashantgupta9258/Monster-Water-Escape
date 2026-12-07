@@ -176,7 +176,7 @@ export interface RuntimeCheckpoint {
   crystalMesh: THREE.Mesh;
   padMat: THREE.MeshStandardMaterial;
   crystalMat: THREE.MeshStandardMaterial;
-  light: THREE.PointLight;
+  light?: THREE.PointLight;
   particles: THREE.Points;
   activated: boolean;
   activationFlash: number;
@@ -194,7 +194,7 @@ export interface RuntimePortal {
   particleSpeeds: Float32Array;
   particleDepths: Float32Array;
   lightBlue: THREE.PointLight;
-  lightPurple: THREE.PointLight;
+  lightPurple?: THREE.PointLight;
   entered: boolean;
 }
 

@@ -67,23 +67,18 @@ function createWorldStoneBoxGeometry(
 }
 
 /**
- * Dark-blue moonlit horror water surface using MeshPhysicalMaterial + onBeforeCompile
- * for animated multi-wave normals, dark-blue abyssal depth, and subtle moonlight reflections.
+ * Fast opaque dark-blue moonlit horror water surface using MeshStandardMaterial + onBeforeCompile
+ * for animated multi-wave normals, abyssal depth gradients, and moonlight wave shimmer at 60+ FPS.
  */
 function createHorrorWaterMaterial(
   waterUniforms: { uTime: { value: number } },
-): THREE.MeshPhysicalMaterial {
-  const mat = new THREE.MeshPhysicalMaterial({
+): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(0x0b2548),
-    emissive: new THREE.Color(0x030c1c),
-    emissiveIntensity: 0.35,
-    roughness: 0.14,
-    metalness: 0.12,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.12,
-    reflectivity: 0.95,
-    transparent: true,
-    opacity: 0.93,
+    emissive: new THREE.Color(0x041024),
+    emissiveIntensity: 0.42,
+    roughness: 0.18,
+    metalness: 0.24,
   });
 
   mat.onBeforeCompile = (shader) => {
@@ -273,7 +268,7 @@ function buildFloatingPlatform(
     disposables.push(slabGeo);
     const mainSlab = new THREE.Mesh(slabGeo, topMat);
     mainSlab.position.y = -slabHeight * 0.5;
-    mainSlab.castShadow = true;
+    mainSlab.castShadow = !def.safeFromMonster;
     mainSlab.receiveShadow = true;
     group.add(mainSlab);
 
@@ -282,7 +277,7 @@ function buildFloatingPlatform(
     disposables.push(rimGeo);
     const rim = new THREE.Mesh(rimGeo, def.safeFromMonster && def.position[1] <= 1.2 ? shared.safeTrimMat : shared.cobbleMat);
     rim.position.y = -0.08;
-    rim.receiveShadow = true;
+    rim.receiveShadow = false;
     group.add(rim);
 
     if (def.pillarBase) {
@@ -431,6 +426,14 @@ function buildFloatingPlatform(
     }
   }
 
+  if (!def.moving) {
+    group.updateMatrixWorld(true);
+    group.traverse((obj) => {
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    });
+  }
+
   return {
     def,
     group,
@@ -468,6 +471,8 @@ function buildPoolroomColumns(
       mesh.position.set(col.x, centerY, col.z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       scene.add(mesh);
 
       if (col.hasWaterPlinth) {
@@ -476,7 +481,9 @@ function buildPoolroomColumns(
         disposables.push(plinthGeo);
         const plinth = new THREE.Mesh(plinthGeo, plinthMat);
         plinth.position.set(col.x, floorY + plinthH * 0.5, col.z);
-        plinth.receiveShadow = true;
+        plinth.receiveShadow = false;
+        plinth.matrixAutoUpdate = false;
+        plinth.updateMatrix();
         scene.add(plinth);
       }
 
@@ -490,21 +497,25 @@ function buildPoolroomColumns(
         halfDepth: col.depth * 0.5,
       });
     } else {
-      const colGeo = new THREE.CylinderGeometry(col.width, col.width, fullH, 16);
+      const colGeo = new THREE.CylinderGeometry(col.width, col.width, fullH, 12);
       disposables.push(colGeo);
       const mesh = new THREE.Mesh(colGeo, columnMat);
       mesh.position.set(col.x, centerY, col.z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       scene.add(mesh);
 
       if (col.hasWaterPlinth) {
         const plinthH = 0.75 - floorY;
-        const plinthGeo = new THREE.CylinderGeometry(col.width + 0.35, col.width + 0.4, plinthH, 16);
+        const plinthGeo = new THREE.CylinderGeometry(col.width + 0.35, col.width + 0.4, plinthH, 12);
         disposables.push(plinthGeo);
         const plinth = new THREE.Mesh(plinthGeo, plinthMat);
         plinth.position.set(col.x, floorY + plinthH * 0.5, col.z);
-        plinth.receiveShadow = true;
+        plinth.receiveShadow = false;
+        plinth.matrixAutoUpdate = false;
+        plinth.updateMatrix();
         scene.add(plinth);
       }
 
@@ -668,7 +679,7 @@ function buildCheckpoints(
     const crystalMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       emissive: def.glowColor,
-      emissiveIntensity: 2.2,
+      emissiveIntensity: 2.6,
       roughness: 0.12,
       metalness: 0.2,
     });
@@ -680,17 +691,27 @@ function buildCheckpoints(
     ringMesh.position.set(obX, 3.2, obZ);
     group.add(ringMesh);
 
-    const light = new THREE.PointLight(def.glowColor, 6.8, 22, 1.45);
-    light.position.set(0, 2.9, 0);
-    group.add(light);
+    // Lightweight additive beacon halo replaces expensive full-scene PointLight
+    const haloMat = new THREE.SpriteMaterial({
+      map: glowSprite,
+      color: def.glowColor,
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const halo = new THREE.Sprite(haloMat);
+    halo.position.set(obX, 3.2, obZ);
+    halo.scale.set(3.4, 3.4, 1);
+    group.add(halo);
 
-    const moteCount = 26;
+    const moteCount = 14;
     const positions = new Float32Array(moteCount * 3);
     for (let i = 0; i < moteCount; i++) {
       const a = (i / moteCount) * Math.PI * 2;
-      const r = 0.55 + (i % 5) * 0.24;
+      const r = 0.6 + (i % 4) * 0.26;
       positions[i * 3] = Math.cos(a) * r;
-      positions[i * 3 + 1] = 0.35 + (i / moteCount) * 3.5;
+      positions[i * 3 + 1] = 0.45 + (i / moteCount) * 3.3;
       positions[i * 3 + 2] = Math.sin(a) * r;
     }
     const pGeo = new THREE.BufferGeometry();
@@ -707,7 +728,7 @@ function buildCheckpoints(
     const particles = new THREE.Points(pGeo, pMat);
     group.add(particles);
 
-    disposables.push(padMat, crystalMat, pGeo, pMat);
+    disposables.push(padMat, crystalMat, haloMat, pGeo, pMat);
     scene.add(group);
 
     result.push({
@@ -717,7 +738,6 @@ function buildCheckpoints(
       crystalMesh,
       padMat,
       crystalMat,
-      light,
       particles,
       activated: false,
       activationFlash: 0,
@@ -851,8 +871,8 @@ function buildFinalPortal(
   innerRing.position.y = archCenterY;
   group.add(innerRing);
 
-  // 140 orbiting blue & purple magical particles
-  const particleCount = 140;
+  // 64 orbiting blue & purple magical particles (rotated via GPU transform — zero per-frame CPU buffer uploads!)
+  const particleCount = 64;
   const positions = new Float32Array(particleCount * 3);
   const colors = new Float32Array(particleCount * 3);
   const particleAngles = new Float32Array(particleCount);
@@ -865,19 +885,19 @@ function buildFinalPortal(
   const cTemp = new THREE.Color();
 
   for (let i = 0; i < particleCount; i++) {
-    const angle = Math.random() * Math.PI * 2;
-    const radius = 1.45 + Math.random() * 2.2;
-    const depth = (Math.random() - 0.5) * 1.4;
+    const angle = (i / particleCount) * Math.PI * 2;
+    const radius = 1.55 + (i % 7) * 0.3;
+    const depth = ((i % 5) - 2) * 0.3;
     particleAngles[i] = angle;
     particleRadii[i] = radius;
-    particleSpeeds[i] = (0.55 + Math.random() * 1.1) * (i % 2 === 0 ? 1 : -1);
+    particleSpeeds[i] = 0.7;
     particleDepths[i] = depth;
 
     positions[i * 3] = Math.cos(angle) * radius;
-    positions[i * 3 + 1] = archCenterY + Math.sin(angle) * radius;
+    positions[i * 3 + 1] = Math.sin(angle) * radius;
     positions[i * 3 + 2] = depth;
 
-    cTemp.copy(cBlue).lerp(cPurple, Math.random());
+    cTemp.copy(cBlue).lerp(cPurple, i / particleCount);
     colors[i * 3] = cTemp.r;
     colors[i * 3 + 1] = cTemp.g;
     colors[i * 3 + 2] = cTemp.b;
@@ -887,7 +907,7 @@ function buildFinalPortal(
   pGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   pGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   const pMat = new THREE.PointsMaterial({
-    size: 0.36,
+    size: 0.42,
     map: glowSprite,
     vertexColors: true,
     transparent: true,
@@ -896,17 +916,15 @@ function buildFinalPortal(
     blending: THREE.AdditiveBlending,
   });
   const particles = new THREE.Points(pGeo, pMat);
+  particles.position.y = archCenterY;
   group.add(particles);
 
   disposables.push(vortexMat, pGeo, pMat);
 
-  const lightBlue = new THREE.PointLight(0x3b82f6, 12.5, 36, 1.4);
-  lightBlue.position.set(0, archCenterY, 2.0);
+  // Single combined arcane PointLight on the final escape portal
+  const lightBlue = new THREE.PointLight(0x6366f1, 15.0, 38, 1.35);
+  lightBlue.position.set(0, archCenterY, 1.2);
   group.add(lightBlue);
-
-  const lightPurple = new THREE.PointLight(0x9333ea, 11.0, 34, 1.4);
-  lightPurple.position.set(0, archCenterY + 0.6, -2.0);
-  group.add(lightPurple);
 
   scene.add(group);
 
@@ -922,7 +940,6 @@ function buildFinalPortal(
     particleSpeeds,
     particleDepths,
     lightBlue,
-    lightPurple,
     entered: false,
   };
 }
@@ -939,47 +956,42 @@ export function buildHorrorObbyWorld(
   scene.background = textures.skyTexture;
   scene.fog = new THREE.FogExp2(0x091426, 0.0112);
 
-  // === 2. MOONLIGHT LIGHTING RIG (Suspenseful yet clearly legible platforms & gaps) ===
-  const hemiLight = new THREE.HemisphereLight(0x7ca6de, 0x0b1f3b, 0.95);
+  // === 2. MOONLIGHT LIGHTING RIG (Crisp 3-light rig optimized for 60+ FPS on desktop & Android) ===
+  const hemiLight = new THREE.HemisphereLight(0x88b4ea, 0x0e2444, 1.15);
   hemiLight.position.set(0, 50, 0);
   scene.add(hemiLight);
 
-  // Primary silver-blue moonlight casting soft shadows across floating stone platforms
-  const moonLight = new THREE.DirectionalLight(0xd4e5ff, 1.85);
+  // Primary silver-blue moonlight casting lean shadows on desktop GPUs
+  const moonLight = new THREE.DirectionalLight(0xd8e8ff, 1.9);
   moonLight.position.set(-22, 54, -26);
   moonLight.target.position.set(0, 2, -6);
   scene.add(moonLight.target);
   if (!isSoftwareGl) {
     moonLight.castShadow = true;
-    moonLight.shadow.mapSize.set(2048, 2048);
+    moonLight.shadow.mapSize.set(1024, 1024);
     moonLight.shadow.camera.near = 6;
     moonLight.shadow.camera.far = 145;
     moonLight.shadow.camera.left = -56;
     moonLight.shadow.camera.right = 56;
     moonLight.shadow.camera.top = 60;
     moonLight.shadow.camera.bottom = -60;
-    moonLight.shadow.bias = -0.0004;
-    moonLight.shadow.normalBias = 0.02;
+    moonLight.shadow.bias = -0.0005;
+    moonLight.shadow.normalBias = 0.025;
   }
   scene.add(moonLight);
 
   // Subtle opposite cool-indigo rim light to separate stone edges from dark water
-  const rimLight = new THREE.DirectionalLight(0x6e8ee0, 0.52);
+  const rimLight = new THREE.DirectionalLight(0x7aa0eb, 0.68);
   rimLight.position.set(34, 24, 38);
   scene.add(rimLight);
 
-  // Gentle warm beacon light over the starting platform so the first jumps read immediately
-  const startBeaconLight = new THREE.PointLight(0x7dd3fc, 5.5, 22, 1.5);
-  startBeaconLight.position.set(0, 4.8, 31.5);
-  scene.add(startBeaconLight);
-
-  // === 3. SHARED PBR MATERIALS ===
+  // === 3. SHARED PBR MATERIALS (Skips expensive bump derivatives on mobile/low-power GPUs) ===
   const stoneMat = new THREE.MeshStandardMaterial({
     color: 0xdbe6f6,
     map: textures.stoneAlbedo,
-    bumpMap: textures.stoneBump,
-    bumpScale: 0.06,
-    roughnessMap: textures.stoneRoughness,
+    bumpMap: isSoftwareGl ? null : textures.stoneBump,
+    bumpScale: 0.055,
+    roughnessMap: isSoftwareGl ? null : textures.stoneRoughness,
     roughness: 0.78,
     metalness: 0.06,
   });
@@ -987,8 +999,8 @@ export function buildHorrorObbyWorld(
   const cobbleMat = new THREE.MeshStandardMaterial({
     color: 0xe6eefc,
     map: textures.cobbleAlbedo,
-    bumpMap: textures.cobbleBump,
-    bumpScale: 0.055,
+    bumpMap: isSoftwareGl ? null : textures.cobbleBump,
+    bumpScale: 0.05,
     roughness: 0.72,
     metalness: 0.08,
   });
@@ -996,8 +1008,8 @@ export function buildHorrorObbyWorld(
   const cragMat = new THREE.MeshStandardMaterial({
     color: 0xb7c6dc,
     map: textures.cragAlbedo,
-    bumpMap: textures.cragBump,
-    bumpScale: 0.09,
+    bumpMap: isSoftwareGl ? null : textures.cragBump,
+    bumpScale: 0.08,
     roughness: 0.9,
     metalness: 0.05,
   });
@@ -1048,28 +1060,18 @@ export function buildHorrorObbyWorld(
     lanternCoreGeo,
   );
 
-  // === 4. ANIMATED DARK-BLUE HORROR WATER & DEEP FLOOR ===
+  // === 4. FAST OPAQUE ANIMATED DARK-BLUE HORROR WATER ===
   const waterUniforms = { uTime: { value: 0 } };
-  const waterGeo = new THREE.PlaneGeometry(WATER_CONFIG.extent, WATER_CONFIG.extent, 104, 104);
+  const waterGeo = new THREE.PlaneGeometry(WATER_CONFIG.extent, WATER_CONFIG.extent, 44, 44);
   const waterMat = createHorrorWaterMaterial(waterUniforms);
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.rotation.x = -Math.PI / 2;
   waterMesh.position.y = WATER_CONFIG.surfaceY;
-  waterMesh.receiveShadow = true;
+  waterMesh.receiveShadow = false;
+  waterMesh.matrixAutoUpdate = false;
+  waterMesh.updateMatrix();
   scene.add(waterMesh);
   disposables.push(waterGeo, waterMat);
-
-  const seaFloorGeo = new THREE.PlaneGeometry(WATER_CONFIG.extent, WATER_CONFIG.extent);
-  const seaFloorMat = new THREE.MeshStandardMaterial({
-    color: 0x030c1c,
-    roughness: 0.92,
-    metalness: 0.05,
-  });
-  const seaFloor = new THREE.Mesh(seaFloorGeo, seaFloorMat);
-  seaFloor.rotation.x = -Math.PI / 2;
-  seaFloor.position.y = WATER_CONFIG.floorY;
-  scene.add(seaFloor);
-  disposables.push(seaFloorGeo, seaFloorMat);
 
   // === 5. COLOSSAL POOLROOMS MEGACOLUMNS ===
   buildPoolroomColumns(scene, cragMat, cobbleMat, solidColliders, disposables);
@@ -1128,8 +1130,8 @@ export function buildHorrorObbyWorld(
     disposables,
   );
 
-  // === 10. SUBTLE MOONLIT MIST MOTES OVER THE DARK WATER ===
-  const mistCount = 120;
+  // === 10. SUBTLE MOONLIT MIST MOTES OVER THE DARK WATER (GPU-only transform animation) ===
+  const mistCount = 64;
   const mistPos = new Float32Array(mistCount * 3);
   const mistBaseY = new Float32Array(mistCount);
   for (let i = 0; i < mistCount; i++) {
@@ -1144,9 +1146,9 @@ export function buildHorrorObbyWorld(
   const mistMat = new THREE.PointsMaterial({
     color: 0x93c5fd,
     map: textures.glowSprite,
-    size: 0.36,
+    size: 0.4,
     transparent: true,
-    opacity: 0.3,
+    opacity: 0.28,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -1154,7 +1156,7 @@ export function buildHorrorObbyWorld(
   scene.add(mistParticles);
   disposables.push(mistGeo, mistMat);
 
-  // Per-frame animation loop (zero per-frame GC allocations)
+  // Per-frame animation loop (zero per-frame GC allocations & zero GPU buffer re-uploads)
   const update = (elapsed: number, dt: number) => {
     waterUniforms.uTime.value = elapsed;
 
@@ -1189,7 +1191,7 @@ export function buildHorrorObbyWorld(
       r.group.rotation.y = r.angle;
     }
 
-    // 3. Animate glowing checkpoints (with distinct activation flare & burst scale)
+    // 3. Animate glowing checkpoints (GPU transform rotation — zero per-frame vertex uploads)
     for (let i = 0; i < checkpoints.length; i++) {
       const cp = checkpoints[i];
       if (cp.activationFlash > 0) {
@@ -1207,50 +1209,24 @@ export function buildHorrorObbyWorld(
       cp.ringMesh.rotation.y = -elapsed * (cp.activated ? 2.5 : 1.5);
       cp.ringMesh.scale.setScalar(1 + cp.activationFlash * 0.65);
 
-      const pulse = 0.88 + Math.sin(elapsed * 3.0 + i) * 0.18;
-      cp.light.intensity = (cp.activated ? 10.5 : 6.2) * pulse + cp.activationFlash * 10.0;
-
-      const posAttr = cp.particles.geometry.getAttribute('position') as THREE.BufferAttribute;
-      for (let j = 0; j < posAttr.count; j++) {
-        let py = posAttr.getY(j) + dt * (cp.activated ? 1.65 : 0.78);
-        if (py > 4.2) py = 0.35;
-        posAttr.setY(j, py);
-      }
-      posAttr.needsUpdate = true;
+      cp.particles.rotation.y = elapsed * (cp.activated ? 1.4 : 0.65);
+      cp.particles.position.y = Math.sin(elapsed * 1.9 + i) * 0.18;
     }
 
-    // 4. Animate Final Glowing Portal (swirling vortex, counter-rotating rings, orbiting particles)
+    // 4. Animate Final Glowing Portal (swirling vortex, counter-rotating rings, GPU-rotated particles)
     portal.vortexMat.uniforms.uTime.value = elapsed;
     portal.vortexMat.uniforms.uPulse.value = 1.06 + Math.sin(elapsed * 2.6) * 0.12;
     portal.outerRing.rotation.z = elapsed * 0.85;
     portal.outerRing.rotation.x = Math.sin(elapsed * 0.7) * 0.22;
     portal.innerRing.rotation.z = -elapsed * 1.55;
     portal.innerRing.rotation.y = Math.cos(elapsed * 0.9) * 0.18;
+    portal.lightBlue.intensity = 14.5 + Math.sin(elapsed * 2.8) * 2.2;
+    portal.particles.rotation.z = elapsed * 0.72;
+    portal.particles.rotation.y = Math.sin(elapsed * 0.85) * 0.22;
 
-    portal.lightBlue.intensity = 12.0 + Math.sin(elapsed * 2.8) * 1.8;
-    portal.lightPurple.intensity = 10.5 + Math.cos(elapsed * 2.3) * 1.6;
-
-    const pAttr = portal.particles.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const archCenterY = 3.35;
-    for (let i = 0; i < pAttr.count; i++) {
-      portal.particleAngles[i] += portal.particleSpeeds[i] * dt;
-      const a = portal.particleAngles[i];
-      const r = portal.particleRadii[i] + Math.sin(elapsed * 1.8 + i) * 0.18;
-      pAttr.setXYZ(
-        i,
-        Math.cos(a) * r,
-        archCenterY + Math.sin(a) * r,
-        portal.particleDepths[i] + Math.cos(elapsed * 1.2 + i) * 0.16,
-      );
-    }
-    pAttr.needsUpdate = true;
-
-    // 5. Drifting moonlit mist motes
-    const mAttr = mistParticles.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < mAttr.count; i++) {
-      mAttr.setY(i, mistBaseY[i] + Math.sin(elapsed * 0.85 + i * 0.6) * 0.35);
-    }
-    mAttr.needsUpdate = true;
+    // 5. Drifting moonlit mist motes (zero vertex buffer upload)
+    mistParticles.position.y = Math.sin(elapsed * 0.85) * 0.35;
+    mistParticles.rotation.y = elapsed * 0.015;
   };
 
   const dispose = () => {

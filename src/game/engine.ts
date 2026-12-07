@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GameAudio } from './audio';
 import { START_SPAWN, WATER_CONFIG } from './mapData';
 import { WaterMonster } from './monster';
@@ -88,7 +87,11 @@ export class MonsterWaterEscapeEngine {
   private monster: WaterMonster;
   private audio: GameAudio;
   private isSoftwareGl: boolean;
-  private envRenderTarget: THREE.WebGLRenderTarget;
+  private isTouchMobile: boolean;
+  private currentPixelRatio = 1;
+  private fpsFrameCount = 0;
+  private fpsSampleAccum = 0;
+  private perfTier = 0;
 
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private onCameraModeChange: (mode: CameraMode) => void;
@@ -184,29 +187,33 @@ export class MonsterWaterEscapeEngine {
     };
 
     this.isSoftwareGl = detectSoftwareGl();
+    this.isTouchMobile =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches ||
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
+    const lowPowerGpu = this.isSoftwareGl || this.isTouchMobile;
     this.audio = new GameAudio();
 
     const width = Math.max(1, this.container.clientWidth);
     const height = Math.max(1, this.container.clientHeight);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !lowPowerGpu,
       powerPreference: 'high-performance',
+      stencil: false,
+      depth: true,
     });
-    const isTouchMobile =
-      typeof window !== 'undefined' &&
-      (window.matchMedia?.('(pointer: coarse)').matches ||
-        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
-    const maxDpr = isTouchMobile ? 1.5 : 2;
+    const maxDpr = this.isTouchMobile ? 1.25 : 1.5;
+    this.currentPixelRatio = this.isSoftwareGl
+      ? 1
+      : Math.min(window.devicePixelRatio || 1, maxDpr);
     this.renderer.setSize(width, height);
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, maxDpr),
-    );
+    this.renderer.setPixelRatio(this.currentPixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.15;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !lowPowerGpu;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -215,19 +222,12 @@ export class MonsterWaterEscapeEngine {
 
     this.scene = new THREE.Scene();
 
-    // Procedural Studio RoomEnvironment IBL so water, iron, and stone catch realistic reflections
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRenderTarget = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = 0.48;
-    pmrem.dispose();
-
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.14, 520);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.18, 220);
 
     this.textures = createProceduralTextures(
-      this.renderer.capabilities.getMaxAnisotropy(),
+      lowPowerGpu ? 4 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
     );
-    this.world = buildHorrorObbyWorld(this.scene, this.textures, this.isSoftwareGl);
+    this.world = buildHorrorObbyWorld(this.scene, this.textures, lowPowerGpu);
 
     this.playerRig = createPlayerRig();
     this.playerRig.root.position.copy(this.playerPos);
@@ -676,36 +676,31 @@ export class MonsterWaterEscapeEngine {
 
   private scheduleNextFrame(): void {
     if (this.disposed) return;
-
-    if (this.isSoftwareGl) {
-      this.frameId = requestAnimationFrame((now) => this.tick(now));
-    } else {
-      this.frameId = requestAnimationFrame((now) => this.tick(now));
-    }
+    this.frameId = requestAnimationFrame((now) => this.tick(now));
   }
 
-  private afterSoftwareDraw(cb: () => void): void {
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    if (!gl || typeof gl.fenceSync !== 'function') {
-      this.frameId = window.setTimeout(cb, 80);
-      return;
+  private monitorAndAdaptPerformance(rawDt: number): void {
+    if (this.screen === 'paused' || rawDt > 0.25) return;
+    this.fpsFrameCount += 1;
+    this.fpsSampleAccum += rawDt;
+
+    if (this.fpsSampleAccum >= 1.2) {
+      const avgFps = this.fpsFrameCount / this.fpsSampleAccum;
+      this.fpsFrameCount = 0;
+      this.fpsSampleAccum = 0;
+
+      if (avgFps < 50) {
+        if (this.renderer.shadowMap.enabled && this.perfTier < 1) {
+          this.perfTier = 1;
+          this.renderer.shadowMap.enabled = false;
+          this.renderer.shadowMap.needsUpdate = true;
+        } else if (this.currentPixelRatio > 0.85) {
+          this.perfTier = 2;
+          this.currentPixelRatio = Math.max(0.85, Math.round((this.currentPixelRatio - 0.15) * 100) / 100);
+          this.renderer.setPixelRatio(this.currentPixelRatio);
+        }
+      }
     }
-    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    gl.flush();
-    const poll = () => {
-      if (this.disposed) {
-        if (sync) gl.deleteSync(sync);
-        return;
-      }
-      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
-      if (state === gl.UNSIGNALED) {
-        this.frameId = window.setTimeout(poll, 5);
-      } else {
-        if (sync) gl.deleteSync(sync);
-        this.frameId = window.setTimeout(cb, 80);
-      }
-    };
-    this.frameId = window.setTimeout(poll, 5);
   }
 
   private tick(now: number): void {
@@ -797,22 +792,15 @@ export class MonsterWaterEscapeEngine {
 
     // Periodic lightweight HUD sync (elevation, timer, cooldown)
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.14 && this.screen === 'playing') {
+    if (this.hudEmitAccum >= 0.25 && this.screen === 'playing') {
       this.hudEmitAccum = 0;
       this.emitHud();
     }
 
     this.renderer.render(this.scene, this.camera);
+    this.monitorAndAdaptPerformance(rawDt);
 
-    if (this.isSoftwareGl) {
-      this.afterSoftwareDraw(() => {
-        if (!this.disposed) {
-          this.tick(performance.now());
-        }
-      });
-    } else {
-      this.frameId = requestAnimationFrame((ts) => this.tick(ts));
-    }
+    this.frameId = requestAnimationFrame((ts) => this.tick(ts));
   }
 
   private updateTitleCamera(elapsed: number, _dt: number): void {
@@ -1633,7 +1621,6 @@ export class MonsterWaterEscapeEngine {
     this.playerRig.dispose();
     this.textures.dispose();
     this.audio.dispose();
-    this.envRenderTarget.dispose();
     this.splashRing.geometry.dispose();
     (this.splashRing.material as THREE.Material).dispose();
     this.renderer.dispose();

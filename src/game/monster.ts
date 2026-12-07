@@ -662,12 +662,12 @@ function buildMonsterRig(): QuadrupedRig {
 
   // Shared geometries for the Twin Enormous Outward-Pointing Megaphone Speaker Horns
   // CylinderGeometry wide top (+Y) is rotated to point OUTWARD along -X (left) and +X (right)!
-  const outerBellGeo = trackGeo(new THREE.CylinderGeometry(0.7, 0.21, 1.24, 14, 1, true));
-  const innerBellGeo = trackGeo(new THREE.CylinderGeometry(0.65, 0.18, 1.18, 14, 1, true));
-  const rimTorusGeo = trackGeo(new THREE.TorusGeometry(0.68, 0.068, 8, 16));
-  const driverConeGeo = trackGeo(new THREE.ConeGeometry(0.26, 0.46, 10));
-  const coreSphereGeo = trackGeo(new THREE.SphereGeometry(0.16, 10, 10));
-  const cableSegGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.42, 6));
+  const outerBellGeo = trackGeo(new THREE.CylinderGeometry(0.7, 0.21, 1.24, 12, 1, true));
+  const innerBellGeo = trackGeo(new THREE.CylinderGeometry(0.65, 0.18, 1.18, 12, 1, true));
+  const rimTorusGeo = trackGeo(new THREE.TorusGeometry(0.68, 0.068, 6, 12));
+  const driverConeGeo = trackGeo(new THREE.ConeGeometry(0.26, 0.46, 8));
+  const coreSphereGeo = trackGeo(new THREE.SphereGeometry(0.16, 8, 8));
+  const cableSegGeo = trackGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.42, 5));
 
   const createOutwardSpeakerHorn = (side: -1 | 1) => {
     const hornGroup = new THREE.Group();
