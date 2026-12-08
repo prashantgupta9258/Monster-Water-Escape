@@ -52,41 +52,41 @@ export const GameHud: React.FC<GameHudProps> = ({
             : 'border-slate-500/35 bg-[#081020]/88 text-slate-100';
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20">
-      {/* Top-Left Minimal Status Strip */}
+    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+      {/* Top-Left Minimal Status Strip (bounded on mobile/tablet so it never overlaps top-right dock) */}
       <div
-        className="pointer-events-none fixed top-3 left-3.5 flex max-w-[calc(100vw-12rem)] flex-col gap-1 sm:top-4 sm:left-5 sm:max-w-none"
+        className="pointer-events-none absolute top-2.5 left-3 flex max-w-[54vw] flex-col gap-0.5 rounded-xl border border-amber-200/20 bg-[#141019]/78 px-2.5 py-1.5 shadow-lg md:top-3.5 md:left-4 md:max-w-[50vw] md:px-3 md:py-2 xl:max-w-none"
         style={{
-          paddingTop: 'var(--safe-top)',
-          paddingLeft: 'var(--safe-left)',
+          marginTop: 'var(--safe-top)',
+          marginLeft: 'var(--safe-left)',
         }}
       >
-        <div className="flex items-center gap-2.5 text-sm font-medium text-slate-100 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
-          <span className="font-display text-sm tracking-wide text-slate-50 sm:text-base">
+        <div className="flex items-center gap-2 text-xs font-medium text-slate-100 md:gap-2.5 md:text-sm">
+          <span className="truncate font-display text-xs tracking-wide text-amber-50 md:text-sm lg:text-base">
             Monster Water Escape
           </span>
-          <span aria-hidden="true" className="text-slate-500">·</span>
-          <span className="font-mono-tabular text-xs text-slate-300">
+          <span aria-hidden="true" className="text-slate-400">·</span>
+          <span className="font-mono-tabular text-[11px] text-amber-200/90 md:text-xs">
             {formatRunTime(hud.runTimeSeconds)}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-200 drop-shadow-[0_1px_3px_rgba(0,0,0,0.92)]">
-          <span className="font-medium text-sky-200">{hud.activeCheckpointLabel}</span>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-200">
+          <span className="font-medium text-amber-200">{hud.activeCheckpointLabel}</span>
           <span aria-hidden="true" className="text-slate-500">·</span>
           <span className="font-mono-tabular">
-            Checkpoints {hud.checkpointsReached.length}/2
+            Checkpoints {hud.checkpointsReached.length}/{hud.totalCheckpoints}
           </span>
           <span aria-hidden="true" className="text-slate-500">·</span>
           <span className="font-mono-tabular">{hud.elevation.toFixed(1)}m</span>
           <span aria-hidden="true" className="text-slate-500">·</span>
           <span className={hud.inWater ? 'font-semibold text-amber-300' : 'text-emerald-300'}>
-            {hud.inWater ? 'In Water' : 'Safe Block'}
+            {hud.inWater ? 'In Water' : 'Safe Stone'}
           </span>
           {hud.monsterState === MonsterState.CHASE && (
             <>
               <span aria-hidden="true" className="text-slate-500">·</span>
-              <span className="font-semibold text-red-300">Monster Chasing Splash</span>
+              <span className="font-semibold text-red-300">Monsters Chasing Splash</span>
             </>
           )}
           {hud.monsterState === MonsterState.SAFE_COOLDOWN && (
@@ -104,13 +104,13 @@ export const GameHud: React.FC<GameHudProps> = ({
       {!hud.playerCaught && (
         <div
           aria-hidden="true"
-          className="pointer-events-none fixed top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-100/75 shadow-[0_0_4px_rgba(0,0,0,0.9)]"
+          className="pointer-events-none absolute top-1/2 left-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-100/75 shadow-[0_0_4px_rgba(0,0,0,0.9)]"
         />
       )}
 
       {/* Caught-Player Horror Death Sequence Overlay */}
       {hud.playerCaught && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(90,8,12,0.38)_0%,rgba(28,3,6,0.92)_100%)] px-6 text-center">
+        <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center bg-[radial-gradient(circle_at_center,rgba(90,8,12,0.38)_0%,rgba(28,3,6,0.92)_100%)] px-6 text-center">
           <div className="font-display text-5xl font-bold tracking-[0.22em] text-red-100 drop-shadow-[0_4px_18px_rgba(0,0,0,0.95)] sm:text-6xl">
             CAUGHT
           </div>
@@ -120,20 +120,23 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Event Toast Banner */}
+      {/* Event Toast Banner — positioned cleanly below the top bar on mobile & tablet */}
       {hud.bannerMessage && !hud.playerCaught && (
-        <div className="pointer-events-none fixed top-24 left-1/2 w-full max-w-md -translate-x-1/2 px-4 sm:top-5">
+        <div
+          className="pointer-events-none absolute top-[4.6rem] left-1/2 w-full max-w-md -translate-x-1/2 px-4 xl:top-5"
+          style={{ marginTop: 'var(--safe-top)' }}
+        >
           <div
-            className={`rounded-lg border px-4 py-2 text-center text-xs font-medium shadow-lg sm:text-sm ${bannerStyle}`}
+            className={`rounded-lg border px-4 py-1.5 text-center text-xs font-medium shadow-lg md:py-2 md:text-sm ${bannerStyle}`}
           >
             {hud.bannerMessage}
           </div>
         </div>
       )}
 
-      {/* Unified Collapsible Top-Right Control Dock (Consistent across all views/viewports) */}
+      {/* Unified Collapsible Top-Right Control Dock (Compact on mobile/tablet, expanded on desktop) */}
       <div
-        className="pointer-events-none fixed top-2.5 right-3 z-30 flex flex-col items-end transition-transform duration-200 sm:top-3.5 sm:right-4"
+        className="pointer-events-none absolute top-2.5 right-3 z-30 flex flex-col items-end transition-transform duration-200 md:top-3.5 md:right-4"
         style={{
           paddingTop: 'var(--safe-top)',
           paddingRight: 'var(--safe-right)',
@@ -142,16 +145,16 @@ export const GameHud: React.FC<GameHudProps> = ({
             : 'translateY(0)',
         }}
       >
-        <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-400/25 bg-[#07101f]/92 px-2 py-1.5 shadow-xl sm:gap-1.5 sm:px-2.5 sm:py-2">
+        <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-400/25 bg-[#07101f]/92 px-1.5 py-1.5 shadow-xl md:gap-1.5 md:px-2 lg:px-2.5 lg:py-2">
           {/* Return to Active Checkpoint / Start */}
           <button
             type="button"
             onClick={onRespawn}
             title="Return to active checkpoint (R)"
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 sm:px-3"
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 lg:px-3"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Respawn</span>
+            <span className="hidden lg:inline">Respawn</span>
           </button>
 
           {/* Toggle On-Screen Virtual Joystick */}
@@ -159,14 +162,14 @@ export const GameHud: React.FC<GameHudProps> = ({
             type="button"
             onClick={onToggleJoystick}
             title="Toggle on-screen joystick"
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:px-3 ${
+            className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 lg:px-3 ${
               showJoystick
                 ? 'bg-slate-800 text-sky-200'
                 : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
             }`}
           >
             <Gamepad2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Joystick</span>
+            <span className="hidden lg:inline">Joystick</span>
           </button>
 
           {/* Sound Toggle */}
@@ -174,10 +177,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             type="button"
             onClick={onToggleMute}
             title={muted ? 'Unmute audio' : 'Mute audio'}
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 lg:px-2.5"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-            <span className="hidden md:inline">{muted ? 'Muted' : 'Sound'}</span>
+            <span className="hidden xl:inline">{muted ? 'Muted' : 'Sound'}</span>
           </button>
 
           {/* Pause */}
@@ -185,10 +188,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             type="button"
             onClick={onPause}
             title="Pause (Esc)"
-            className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0"
+            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 lg:px-2.5"
           >
             <Pause className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">Pause</span>
+            <span className="hidden xl:inline">Pause</span>
           </button>
         </div>
 

@@ -7,8 +7,13 @@ export class GameAudio {
   private muted = false;
   private paused = false;
 
+  private sharedNoiseBuffer: AudioBuffer | null = null;
+  private footToggle = false;
+
   // Per-SFX minimum cooldown timestamps (in AudioContext seconds) to prevent harsh overlap
   private lastFootstepTime = -10;
+  private lastWaterRunTime = -10;
+  private lastWaterExitTime = -10;
   private lastSplashTime = -10;
   private lastMonsterStepTime = -10;
   private lastChaseWarnTime = -10;
@@ -31,9 +36,17 @@ export class GameAudio {
       this.compressor.release.value = 0.14;
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.45;
+      this.masterGain.gain.value = this.muted ? 0 : 0.48;
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
+
+      // Shared 1.5s white-noise buffer reused across all splash, run, jump, and monster water SFX
+      const nLen = Math.floor(this.ctx.sampleRate * 1.5);
+      this.sharedNoiseBuffer = this.ctx.createBuffer(1, nLen, this.ctx.sampleRate);
+      const nData = this.sharedNoiseBuffer.getChannelData(0);
+      for (let i = 0; i < nLen; i++) {
+        nData[i] = Math.random() * 2 - 1;
+      }
     }
 
     if (!this.paused && this.ctx.state === 'suspended') {
@@ -52,7 +65,7 @@ export class GameAudio {
   public setMuted(mute: boolean): void {
     this.muted = mute;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.45, this.ctx.currentTime, 0.04);
+      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.48, this.ctx.currentTime, 0.04);
     }
   }
 
@@ -108,45 +121,92 @@ export class GameAudio {
     noise.start();
   }
 
-  public playFootstep(): void {
+  /** 1. Running / walking footstep on ancient temple stone (crisp alternating heel-toe + grit) */
+  public playFootstep(isRunning = true): void {
     if (!this.canPlay() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
-    if (now - this.lastFootstepTime < 0.12) return;
+    if (now - this.lastFootstepTime < 0.14) return;
     this.lastFootstepTime = now;
+    this.footToggle = !this.footToggle;
 
+    const pitchBias = this.footToggle ? 1.0 : 0.91;
+    const strength = isRunning ? 1.0 : 0.65;
+
+    // Punchy sneaker heel thump
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    const baseFreq = 95 + Math.random() * 35;
+    const baseFreq = (118 + Math.random() * 18) * pitchBias;
     osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.055);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.055);
 
-    gain.gain.setValueAtTime(0.11, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    gain.gain.setValueAtTime(0.15 * strength, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.065);
+    osc.stop(now + 0.07);
+
+    // Crisp stone scuff / sole tap using shared noise buffer
+    if (this.sharedNoiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime((1650 + Math.random() * 350) * pitchBias, now);
+      bp.Q.value = 1.6;
+
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.075 * strength, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, Math.random() * 0.8, 0.05);
+    }
   }
 
-  public playJump(): void {
+  /** 2. Jump sound (athletic push-off + upward air whoosh; adds water kick if jumping from water) */
+  public playJump(fromWater = false): void {
     if (!this.canPlay() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
+    // Upward energetic spring/push-off sweep
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(165, now);
-    osc.frequency.exponentialRampToValueAtTime(340, now + 0.13);
+    osc.frequency.setValueAtTime(fromWater ? 145 : 175, now);
+    osc.frequency.exponentialRampToValueAtTime(fromWater ? 390 : 355, now + 0.13);
 
-    gain.gain.setValueAtTime(0.16, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.15);
+    osc.stop(now + 0.16);
+
+    // Crisp air whoosh (or wet water-launch surge if jumping out of water)
+    if (this.sharedNoiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(fromWater ? 520 : 620, now);
+      bp.frequency.exponentialRampToValueAtTime(fromWater ? 1650 : 1480, now + 0.13);
+      bp.Q.value = fromWater ? 1.1 : 1.8;
+
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(fromWater ? 0.24 : 0.11, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + (fromWater ? 0.2 : 0.14));
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, Math.random() * 0.7, fromWater ? 0.22 : 0.15);
+    }
   }
 
   public playLand(strength = 1): void {
@@ -169,37 +229,162 @@ export class GameAudio {
     osc.stop(now + 0.11);
   }
 
-  public playSplash(): void {
+  /** 3. Falling into water ("water mai girna"): deep sub plunge + big surface splash + bubble trail */
+  public playWaterFallIn(impactStrength = 1): void {
     if (!this.canPlay() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
-    if (now - this.lastSplashTime < 0.22) return;
+    if (now - this.lastSplashTime < 0.2) return;
     this.lastSplashTime = now;
 
-    const length = Math.floor(this.ctx.sampleRate * 0.28);
-    const buf = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    for (let i = 0; i < length; i++) {
-      const env = Math.pow(1 - i / length, 1.8);
-      ch[i] = (Math.random() * 2 - 1) * env;
+    const strength = Math.max(0.55, Math.min(1.5, impactStrength));
+
+    // Heavy underwater plunge thump
+    const subOsc = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(145, now);
+    subOsc.frequency.exponentialRampToValueAtTime(36, now + 0.24);
+    subGain.gain.setValueAtTime(0.28 * strength, now);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    subOsc.connect(subGain);
+    subGain.connect(this.masterGain);
+    subOsc.start(now);
+    subOsc.stop(now + 0.28);
+
+    // Big frothy surface splash burst + trailing water spray
+    if (this.sharedNoiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1450, now);
+      filter.frequency.exponentialRampToValueAtTime(290, now + 0.42);
+      filter.Q.value = 0.85;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.36 * strength, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      src.start(now, Math.random() * 0.5, 0.48);
     }
 
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
+    // Subtle rising underwater bubble blips
+    const bubbleOsc = this.ctx.createOscillator();
+    const bubbleGain = this.ctx.createGain();
+    bubbleOsc.type = 'sine';
+    bubbleOsc.frequency.setValueAtTime(240, now + 0.08);
+    bubbleOsc.frequency.exponentialRampToValueAtTime(520, now + 0.22);
+    bubbleGain.gain.setValueAtTime(0.06 * strength, now + 0.08);
+    bubbleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    bubbleOsc.connect(bubbleGain);
+    bubbleGain.connect(this.masterGain);
+    bubbleOsc.start(now + 0.08);
+    bubbleOsc.stop(now + 0.25);
+  }
 
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(850, now);
-    filter.frequency.exponentialRampToValueAtTime(280, now + 0.25);
-    filter.Q.value = 1.2;
+  public playSplash(): void {
+    this.playWaterFallIn(0.85);
+  }
 
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.3, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+  /** 4. Player running/wading through water ("water mai runing"): rhythmic watery slosh-splash steps */
+  public playWaterRunStep(speedFactor = 1): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastWaterRunTime < 0.2) return;
+    this.lastWaterRunTime = now;
+    this.footToggle = !this.footToggle;
 
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start(now);
+    const s = Math.max(0.45, Math.min(1.25, speedFactor));
+    const pitchShift = this.footToggle ? 1.05 : 0.92;
+
+    // Low water-push wade thump
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(98 * pitchShift, now);
+    thud.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+    thudGain.gain.setValueAtTime(0.13 * s, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.13);
+
+    // Rhythmic sloshing water kick spray
+    if (this.sharedNoiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(960 * pitchShift, now);
+      bp.frequency.exponentialRampToValueAtTime(360 * pitchShift, now + 0.19);
+      bp.Q.value = 1.25;
+
+      const ng = this.ctx.createGain();
+      ng.gain.setValueAtTime(0.01, now);
+      ng.gain.linearRampToValueAtTime(0.22 * s, now + 0.025);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, Math.random() * 0.7, 0.23);
+    }
+  }
+
+  /** 5. Climbing / jumping out of water onto dry stone ("water se niklna"): rising water surge + cascading drips */
+  public playWaterExit(): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastWaterExitTime < 0.32) return;
+    this.lastWaterExitTime = now;
+
+    // Rising water pull-out surge
+    if (this.sharedNoiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(380, now);
+      bp.frequency.exponentialRampToValueAtTime(1450, now + 0.16);
+      bp.frequency.exponentialRampToValueAtTime(620, now + 0.34);
+      bp.Q.value = 1.15;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.24, now + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+      src.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.masterGain);
+      src.start(now, Math.random() * 0.6, 0.38);
+    }
+
+    // Wet step onto stone + 3 quick cascading water droplets
+    const dripTimes = [0.06, 0.15, 0.24];
+    const dripFreqs = [880, 1140, 960];
+    for (let i = 0; i < dripTimes.length; i++) {
+      const t = now + dripTimes[i];
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(dripFreqs[i], t);
+      osc.frequency.exponentialRampToValueAtTime(dripFreqs[i] * 1.45, t + 0.045);
+      g.gain.setValueAtTime(0.065, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.055);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.06);
+    }
   }
 
   public playCheckpoint(): void {
@@ -288,28 +473,58 @@ export class GameAudio {
     }
   }
 
-  /** Heavy muffled water-lumbering footstep scaled by proximity (0..1) */
-  public playMonsterStep(proximity: number): void {
+  /**
+   * 6. Monster running/prowling through water ("moster ka water mai runing karna"):
+   * Heavy booming quadrupedal water slam + violent churning splash when sprinting, scaled by proximity (0..1).
+   */
+  public playMonsterStep(proximity: number, isChasing = false): void {
     if (!this.canPlay() || !this.ctx || !this.masterGain) return;
     const p = Math.max(0, Math.min(1, proximity));
-    if (p < 0.06) return;
+    if (p < 0.05) return;
     const now = this.ctx.currentTime;
-    if (now - this.lastMonsterStepTime < 0.18) return;
+    const minInterval = isChasing ? 0.12 : 0.18;
+    if (now - this.lastMonsterStepTime < minInterval) return;
     this.lastMonsterStepTime = now;
 
+    // Heavy booming quadrupedal water-impact thud
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(72 + Math.random() * 14, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.18);
+    const startFreq = (isChasing ? 86 : 68) + Math.random() * 14;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 0.18);
 
-    gain.gain.setValueAtTime(0.18 * p, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    const thudVol = (isChasing ? 0.28 : 0.17) * p;
+    gain.gain.setValueAtTime(thudVol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.22);
+
+    // Turbulent churning water spray & heavy splash thrash from monster limbs running in water
+    if (this.sharedNoiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.sharedNoiseBuffer;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(isChasing ? 760 : 480, now);
+      bp.frequency.exponentialRampToValueAtTime(isChasing ? 240 : 190, now + (isChasing ? 0.24 : 0.2));
+      bp.Q.value = isChasing ? 0.95 : 1.3;
+
+      const ng = this.ctx.createGain();
+      const splashVol = (isChasing ? 0.34 : 0.16) * p;
+      ng.gain.setValueAtTime(0.01, now);
+      ng.gain.linearRampToValueAtTime(splashVol, now + 0.02);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + (isChasing ? 0.26 : 0.22));
+
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(this.masterGain);
+      src.start(now, Math.random() * 0.65, isChasing ? 0.28 : 0.24);
+    }
   }
 
   /** Frightening twin-speaker siren blast & sub impact when catching the player in water */

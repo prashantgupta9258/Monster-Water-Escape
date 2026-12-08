@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { GameAudio } from './audio';
-import { START_SPAWN, WATER_CONFIG } from './mapData';
+import {
+  CHECKPOINTS,
+  MONSTER_SPAWN_ZONES,
+  POOLROOM_CHAMBER,
+  START_SPAWN,
+  WATER_CONFIG,
+} from './mapData';
 import { WaterMonster } from './monster';
 import { createPlayerRig, PlayerRig } from './playerModel';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
@@ -9,6 +15,7 @@ import {
   FutureIntegrationHooks,
   GameScreen,
   HudSnapshot,
+  MonsterState,
   RuntimeLadder,
   RuntimePlatform,
   VictorySummary,
@@ -84,14 +91,26 @@ export class MonsterWaterEscapeEngine {
   private textures: ProceduralTextureSet;
   private world: BuiltWorld;
   private playerRig: PlayerRig;
-  private monster: WaterMonster;
+  private monsters: WaterMonster[] = [];
+  private catchingMonster: WaterMonster | null = null;
+  private lastChaseBannerTime = -10;
+  private lastCooldownBannerTime = -10;
   private audio: GameAudio;
   private isSoftwareGl: boolean;
   private isTouchMobile: boolean;
+  private lowPowerGpu: boolean;
   private currentPixelRatio = 1;
   private fpsFrameCount = 0;
   private fpsSampleAccum = 0;
   private perfTier = 0;
+  private frameCounter = 0;
+
+  // Spatial hash grid for O(1) static platform lookup (~4-8 tests vs 796/frame)
+  private readonly staticPlatforms: RuntimePlatform[] = [];
+  private readonly movingPlatforms: RuntimePlatform[] = [];
+  private readonly staticPlatformGrid = new Map<number, number[]>();
+  private staticPlatformStamps = new Uint32Array(0);
+  private platformQueryStamp = 0;
 
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private onCameraModeChange: (mode: CameraMode) => void;
@@ -126,7 +145,7 @@ export class MonsterWaterEscapeEngine {
   private footstepAccum = 0;
 
   // Checkpoints, Portal & Run Stats state
-  private activeCheckpointIndex: 0 | 1 | 2 = 0;
+  private activeCheckpointIndex = 0;
   private activeSpawnPos = new THREE.Vector3(...START_SPAWN.position);
   private activeSpawnYaw = START_SPAWN.yaw;
   private activeSpawnPlatformId = 'start_platform';
@@ -138,9 +157,13 @@ export class MonsterWaterEscapeEngine {
   private bannerTone: HudSnapshot['bannerTone'] = 'info';
   private bannerTimer = 0;
 
-  // Water splash visual burst ring
+  // Water splash visual burst ring & continuous movement/jump tracking
   private splashRing: THREE.Mesh;
   private splashAge = 99;
+  private jumpedFromWater = false;
+  private wasInWaterRecently = false;
+  private waterMoveRippleTimer = 0;
+  private waterStepAccum = 0;
 
   // Input state (separate held keys vs edge-triggered actions + joystick vector)
   private heldKeys = new Set<string>();
@@ -159,6 +182,11 @@ export class MonsterWaterEscapeEngine {
   private hudEmitAccum = 0;
 
   // Bound event listeners for clean teardown
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeRafId = 0;
+  private lastViewportWidth = 0;
+  private lastViewportHeight = 0;
+  private lastDevicePixelRatio = 0;
   private boundResize: () => void;
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundKeyUp: (e: KeyboardEvent) => void;
@@ -181,22 +209,31 @@ export class MonsterWaterEscapeEngine {
       ...options.hooks,
       onWaterSplash: (position, intensity) => {
         if (this.screen === 'playing' && !this.playerCaught) {
-          this.monster.onWaterSplash(position);
+          for (let i = 0; i < this.monsters.length; i++) {
+            this.monsters[i].onWaterSplash(position);
+          }
         }
         externalOnWaterSplash?.(position, intensity);
       },
     };
 
     this.isSoftwareGl = detectSoftwareGl();
+    const isIPadOS =
+      typeof navigator !== 'undefined' &&
+      navigator.platform === 'MacIntel' &&
+      navigator.maxTouchPoints > 1;
     this.isTouchMobile =
       typeof window !== 'undefined' &&
       (window.matchMedia?.('(pointer: coarse)').matches ||
-        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent));
+        isIPadOS ||
+        /Android|iPhone|iPad|iPod|Tablet|Silk|Kindle/i.test(navigator.userAgent));
     const lowPowerGpu = this.isSoftwareGl || this.isTouchMobile;
+    this.lowPowerGpu = lowPowerGpu;
     this.audio = new GameAudio();
 
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
+    const rect = this.container.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width || this.container.clientWidth || window.innerWidth));
+    const height = Math.max(1, Math.round(rect.height || this.container.clientHeight || window.innerHeight));
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !lowPowerGpu,
@@ -204,18 +241,32 @@ export class MonsterWaterEscapeEngine {
       stencil: false,
       depth: true,
     });
-    const maxDpr = this.isTouchMobile ? 1.25 : 1.5;
+    const maxDpr = this.isTouchMobile ? 1.0 : width > 1920 ? 1.25 : 1.5;
     this.currentPixelRatio = this.isSoftwareGl
       ? 1
       : Math.min(window.devicePixelRatio || 1, maxDpr);
-    this.renderer.setSize(width, height);
     this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.renderer.setSize(width, height, false);
+    this.renderer.setViewport(0, 0, width, height);
+    this.lastViewportWidth = width;
+    this.lastViewportHeight = height;
+    this.lastDevicePixelRatio = window.devicePixelRatio || 1;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMapping = lowPowerGpu
+      ? THREE.LinearToneMapping
+      : THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = lowPowerGpu ? 1.08 : 1.15;
     this.renderer.shadowMap.enabled = !lowPowerGpu;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    if (this.renderer.shadowMap.enabled) {
+      // Refresh desktop shadow map at 60 Hz so main viewport renders smoothly at 120+ FPS
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
 
+    this.renderer.domElement.style.position = 'absolute';
+    this.renderer.domElement.style.top = '0';
+    this.renderer.domElement.style.left = '0';
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -223,12 +274,20 @@ export class MonsterWaterEscapeEngine {
 
     this.scene = new THREE.Scene();
 
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.18, 220);
+    // Exponential fog (0.0138) hits >99.5% opacity by 165m; clipping far plane boosts frustum culling
+    const initialAspect = width / height;
+    this.camera = new THREE.PerspectiveCamera(
+      this.computeResponsiveFov(initialAspect),
+      initialAspect,
+      0.18,
+      lowPowerGpu ? 165 : 225,
+    );
 
     this.textures = createProceduralTextures(
-      lowPowerGpu ? 4 : Math.min(8, this.renderer.capabilities.getMaxAnisotropy()),
+      lowPowerGpu ? 1 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
     );
     this.world = buildHorrorObbyWorld(this.scene, this.textures, lowPowerGpu);
+    this.buildPlatformSpatialGrid();
 
     this.playerRig = createPlayerRig();
     this.playerRig.root.position.copy(this.playerPos);
@@ -236,63 +295,99 @@ export class MonsterWaterEscapeEngine {
     this.scene.add(this.playerRig.root);
     this.groundedPlatform = this.findPlatformById(this.activeSpawnPlatformId);
 
-    // Part 2: Spawn the quadrupedal water horror monster inside WATER_CONFIG.monsterPatrolBounds
-    this.monster = new WaterMonster(this.world.platforms, this.world.solidColliders, {
-      onChaseStarted: () => {
-        if (this.screen !== 'playing') return;
-        this.audio.playMonsterChaseWarning();
-        this.showBanner(
-          'Monster Heard Your Splash — Climb onto a Safe Block!',
-          'danger',
-          3.4,
-        );
-      },
-      onSafeCooldownStarted: () => {
-        if (this.screen !== 'playing') return;
-        this.showBanner(
-          'Safe on Block — Monster cooling down for 5 seconds',
-          'info',
-          2.6,
-        );
-      },
-      onCooldownFinished: () => {
-        if (this.screen !== 'playing') return;
-        this.showBanner('Monster returned to patrolling the water', 'info', 2.2);
-      },
-      onPlayerCaught: () => {
-        if (this.playerCaught || this.screen !== 'playing') return;
-        this.playerCaught = true;
-        this.catchesCount += 1;
-        this.playerVel.set(0, 0, 0);
-        this.heldKeys.clear();
-        this.joystickVec.set(0, 0);
-        this.virtualJumpHeld = false;
-        this.shakeIntensity = 0.65;
-        this.audio.playMonsterAttack();
-        this.bannerMessage = null;
-        this.bannerTimer = 0;
-        this.emitHud();
-      },
-      onAttackComplete: () => {
-        if (this.screen !== 'playing') return;
-        this.playerCaught = false;
-        this.respawnAtActiveCheckpoint();
-        this.monster.triggerReset(this.activeSpawnPos);
-        this.emitHud();
-      },
-      onMonsterStep: (proximity) => {
-        if (this.screen === 'playing') {
-          this.audio.playMonsterStep(proximity);
-        }
-      },
-    });
-    this.scene.add(this.monster.rig.root);
+    // Spawn 3 sound-hunting quadrupedal horror monsters across the 8X flooded temple basin
+    for (let i = 0; i < MONSTER_SPAWN_ZONES.length; i++) {
+      const zone = MONSTER_SPAWN_ZONES[i];
+      const monsterInstance = new WaterMonster(
+        this.world.platforms,
+        this.world.solidColliders,
+        {
+          onChaseStarted: () => {
+            if (this.screen !== 'playing') return;
+            if (this.elapsed - this.lastChaseBannerTime > 2.0) {
+              this.lastChaseBannerTime = this.elapsed;
+              this.audio.playMonsterChaseWarning();
+              this.showBanner(
+                'Monsters Heard Your Splash — Climb onto a Safe Stone!',
+                'danger',
+                3.4,
+              );
+            }
+          },
+          onSafeCooldownStarted: () => {
+            if (this.screen !== 'playing') return;
+            if (this.elapsed - this.lastCooldownBannerTime > 2.0) {
+              this.lastCooldownBannerTime = this.elapsed;
+              this.showBanner(
+                'Safe on Stone — Monsters cooling down for 5 seconds',
+                'info',
+                2.6,
+              );
+            }
+          },
+          onCooldownFinished: () => {
+            if (this.screen !== 'playing') return;
+            const anyStillHunting = this.monsters.some(
+              (m) =>
+                m.getState() === MonsterState.CHASE ||
+                m.getState() === MonsterState.SAFE_COOLDOWN,
+            );
+            if (!anyStillHunting) {
+              this.showBanner('Monsters returned to prowling the water', 'info', 2.2);
+            }
+          },
+          onPlayerCaught: () => {
+            if (this.playerCaught || this.screen !== 'playing') return;
+            this.playerCaught = true;
+            this.catchingMonster = monsterInstance;
+            this.catchesCount += 1;
+            this.playerVel.set(0, 0, 0);
+            this.heldKeys.clear();
+            this.joystickVec.set(0, 0);
+            this.virtualJumpHeld = false;
+            this.shakeIntensity = 0.65;
+            this.audio.playMonsterAttack();
+            this.bannerMessage = null;
+            this.bannerTimer = 0;
+            // Calm the other monsters during this catch animation to prevent double-death triggers
+            for (let j = 0; j < this.monsters.length; j++) {
+              if (this.monsters[j] !== monsterInstance) {
+                this.monsters[j].calmForVictory();
+              }
+            }
+            this.emitHud();
+          },
+          onAttackComplete: () => {
+            if (this.screen !== 'playing') return;
+            this.playerCaught = false;
+            this.catchingMonster = null;
+            this.respawnAtActiveCheckpoint();
+            for (let j = 0; j < this.monsters.length; j++) {
+              this.monsters[j].triggerReset(this.activeSpawnPos);
+            }
+            this.emitHud();
+          },
+          onMonsterStep: (proximity, isChasing) => {
+            if (this.screen === 'playing' && proximity > 0.05) {
+              this.audio.playMonsterStep(proximity, isChasing);
+            }
+          },
+        },
+        {
+          preferredSpawn: zone.preferredPos,
+          speedScale: zone.speedScale,
+          lowPowerGpu,
+        },
+      );
+      this.monsters.push(monsterInstance);
+      this.scene.add(monsterInstance.rig.root);
+    }
 
-    // Expanding water splash ring effect when entering the dark water
+    // Expanding deep-water splash ring effect
     this.splashRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.35, 0.55, 28),
+      new THREE.RingGeometry(0.38, 0.62, 28),
       new THREE.MeshBasicMaterial({
-        color: 0x93c5fd,
+        color: 0xa5f3fc,
         transparent: true,
         opacity: 0,
         side: THREE.DoubleSide,
@@ -325,6 +420,15 @@ export class MonsterWaterEscapeEngine {
     window.addEventListener('resize', this.boundResize);
     window.addEventListener('orientationchange', this.boundResize);
     window.visualViewport?.addEventListener('resize', this.boundResize);
+    window.visualViewport?.addEventListener('scroll', this.boundResize);
+    document.addEventListener('fullscreenchange', this.boundResize);
+    window.screen?.orientation?.addEventListener?.('change', this.boundResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => {
+        this.handleResize();
+      });
+      this.resizeObserver.observe(this.container);
+    }
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
@@ -341,6 +445,39 @@ export class MonsterWaterEscapeEngine {
     this.emitHud();
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame();
+  }
+
+  private buildPlatformSpatialGrid(): void {
+    const CELL = 16;
+    for (let i = 0; i < this.world.platforms.length; i++) {
+      const p = this.world.platforms[i];
+      if (p.def.moving) {
+        this.movingPlatforms.push(p);
+        continue;
+      }
+      const idx = this.staticPlatforms.length;
+      this.staticPlatforms.push(p);
+
+      const extX = p.def.shape === 'box' ? p.halfWidth : p.radius;
+      const extZ = p.def.shape === 'box' ? p.halfDepth : p.radius;
+      const minCx = Math.floor((p.currentPos.x - extX) / CELL);
+      const maxCx = Math.floor((p.currentPos.x + extX) / CELL);
+      const minCz = Math.floor((p.currentPos.z - extZ) / CELL);
+      const maxCz = Math.floor((p.currentPos.z + extZ) / CELL);
+
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          const key = ((cx + 512) << 12) | (cz + 512);
+          let bucket = this.staticPlatformGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.staticPlatformGrid.set(key, bucket);
+          }
+          bucket.push(idx);
+        }
+      }
+    }
+    this.staticPlatformStamps = new Uint32Array(this.staticPlatforms.length);
   }
 
   private findPlatformById(id: string): RuntimePlatform | null {
@@ -403,7 +540,9 @@ export class MonsterWaterEscapeEngine {
         this.playerVel.set(0, 0, 0);
         this.audio.setPaused(false);
         this.audio.setAmbientLevel(0.06);
-        this.monster.calmForVictory();
+        for (let i = 0; i < this.monsters.length; i++) {
+          this.monsters[i].calmForVictory();
+        }
       }
     }
     this.emitHud();
@@ -437,8 +576,12 @@ export class MonsterWaterEscapeEngine {
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock();
       }
-    } else if (this.screen !== 'paused') {
-      this.audio.setPaused(false);
+    } else {
+      if (this.screen !== 'paused') {
+        this.audio.setPaused(false);
+      }
+      // Re-sync canvas & camera cleanly once tablet/mobile finishes rotating into landscape
+      this.handleResize();
     }
   }
 
@@ -491,6 +634,10 @@ export class MonsterWaterEscapeEngine {
     this.topDownOrbitAngle = this.activeSpawnYaw;
     this.fpPitch = -0.08;
     this.inWater = false;
+    this.jumpedFromWater = false;
+    this.wasInWaterRecently = false;
+    this.waterMoveRippleTimer = 0;
+    this.waterStepAccum = 0;
     this.activeLadder = null;
     this.ladderCooldown = 0;
     this.grounded = spawnPlatform !== null;
@@ -521,6 +668,7 @@ export class MonsterWaterEscapeEngine {
 
   public resetCourse(): void {
     this.playerCaught = false;
+    this.catchingMonster = null;
     this.activeCheckpointIndex = 0;
     this.activeSpawnPos.set(...START_SPAWN.position);
     this.activeSpawnYaw = START_SPAWN.yaw;
@@ -540,7 +688,9 @@ export class MonsterWaterEscapeEngine {
     }
     this.world.portal.entered = false;
     this.respawnAtActiveCheckpoint(true);
-    this.monster.triggerReset(this.activeSpawnPos, true);
+    for (let i = 0; i < this.monsters.length; i++) {
+      this.monsters[i].triggerReset(this.activeSpawnPos, true);
+    }
     this.emitHud();
   }
 
@@ -563,12 +713,72 @@ export class MonsterWaterEscapeEngine {
     this.emitHud();
   }
 
-  private handleResize(): void {
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
-    this.camera.aspect = width / height;
+  private computeResponsiveFov(aspect: number): number {
+    // Preserve full ~94° widescreen horizontal FOV on 4:3 and 3:2 tablets so sides are never cropped
+    if (aspect < 1.75) {
+      const targetHalfHorizTan = Math.tan(THREE.MathUtils.degToRad(47));
+      const vFov = THREE.MathUtils.radToDeg(2 * Math.atan(targetHalfHorizTan / Math.max(0.85, aspect)));
+      return THREE.MathUtils.clamp(vFov, 62, 82);
+    }
+    return 62;
+  }
+
+  private applyViewportSize(force = false): void {
+    if (this.disposed) return;
+    const width = Math.max(
+      1,
+      Math.round(
+        this.container.clientWidth ||
+          this.container.getBoundingClientRect().width ||
+          window.visualViewport?.width ||
+          window.innerWidth,
+      ),
+    );
+    const height = Math.max(
+      1,
+      Math.round(
+        this.container.clientHeight ||
+          this.container.getBoundingClientRect().height ||
+          window.visualViewport?.height ||
+          window.innerHeight,
+      ),
+    );
+    const dpr = window.devicePixelRatio || 1;
+    if (
+      !force &&
+      width === this.lastViewportWidth &&
+      height === this.lastViewportHeight &&
+      dpr === this.lastDevicePixelRatio
+    ) {
+      return;
+    }
+
+    this.lastViewportWidth = width;
+    this.lastViewportHeight = height;
+    this.lastDevicePixelRatio = dpr;
+
+    if (!this.isSoftwareGl && this.perfTier === 0) {
+      const maxDpr = this.isTouchMobile ? 1.0 : width > 1920 ? 1.25 : 1.5;
+      this.currentPixelRatio = Math.min(dpr, maxDpr);
+    }
+    this.renderer.setPixelRatio(this.currentPixelRatio);
+
+    const aspect = width / height;
+    this.camera.fov = this.computeResponsiveFov(aspect);
+    this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(width, height);
+    this.renderer.setSize(width, height, false);
+    this.renderer.setViewport(0, 0, width, height);
+    this.renderer.setScissorTest(false);
+  }
+
+  private handleResize(): void {
+    this.applyViewportSize(true);
+    // Re-check on next animation frame in case tablet orientation/fullscreen layout settles slightly later
+    cancelAnimationFrame(this.resizeRafId);
+    this.resizeRafId = requestAnimationFrame(() => {
+      this.applyViewportSize(true);
+    });
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -709,14 +919,32 @@ export class MonsterWaterEscapeEngine {
       this.fpsFrameCount = 0;
       this.fpsSampleAccum = 0;
 
-      if (avgFps < 50) {
-        if (this.renderer.shadowMap.enabled && this.perfTier < 1) {
+      if (this.lowPowerGpu) {
+        // Mobile / tablet: dynamically trim fill-rate down to 0.72 DPR to stay locked at 60 FPS
+        if (avgFps < 54 && this.currentPixelRatio > 0.72) {
+          this.perfTier = 2;
+          this.currentPixelRatio = Math.max(
+            0.72,
+            Math.round((this.currentPixelRatio - 0.1) * 100) / 100,
+          );
+          this.renderer.setPixelRatio(this.currentPixelRatio);
+        }
+      } else if (avgFps < 85) {
+        // Desktop: protect 120 FPS headroom by dropping shadow pass or trimming excess DPR
+        if (this.renderer.shadowMap.enabled && this.perfTier < 1 && avgFps < 72) {
           this.perfTier = 1;
           this.renderer.shadowMap.enabled = false;
           this.renderer.shadowMap.needsUpdate = true;
-        } else if (this.currentPixelRatio > 0.85) {
+        } else if (this.currentPixelRatio > 1.0) {
           this.perfTier = 2;
-          this.currentPixelRatio = Math.max(0.85, Math.round((this.currentPixelRatio - 0.15) * 100) / 100);
+          this.currentPixelRatio = Math.max(
+            1.0,
+            Math.round((this.currentPixelRatio - 0.15) * 100) / 100,
+          );
+          this.renderer.setPixelRatio(this.currentPixelRatio);
+        } else if (avgFps < 55 && this.currentPixelRatio > 0.85) {
+          this.perfTier = 3;
+          this.currentPixelRatio = 0.85;
           this.renderer.setPixelRatio(this.currentPixelRatio);
         }
       }
@@ -734,6 +962,9 @@ export class MonsterWaterEscapeEngine {
       this.frameId = requestAnimationFrame((ts) => this.tick(ts));
       return;
     }
+
+    // Guarantees canvas buffer & projection ALWAYS match the complete visible tablet/mobile/desktop screen
+    this.applyViewportSize(false);
 
     if (this.screen !== 'paused') {
       this.elapsed += dt;
@@ -762,17 +993,23 @@ export class MonsterWaterEscapeEngine {
 
     if (this.screen === 'title') {
       this.updateTitleCamera(this.elapsed, dt);
+      this.world.updateShadowFocus(8, 108);
       this.playerRig.setFirstPersonMode(false);
       this.playerRig.updateAnimation(dt, 0, true, false, 1);
-      // Monster roams peacefully in water on title screen without chasing or attacking
-      this.monster.update({
-        dt,
-        elapsed: this.elapsed,
-        activeGameplay: false,
-        playerPos: this.playerPos,
-        playerInWater: false,
-        playerInSafeZone: true,
-      });
+      // All 3 monsters roam peacefully in white water on title screen
+      for (let i = 0; i < this.monsters.length; i++) {
+        this.monsters[i].update({
+          dt,
+          elapsed: this.elapsed,
+          activeGameplay: false,
+          playerPos: this.playerPos,
+          playerInWater: false,
+          playerInSafeZone: true,
+        });
+      }
+      for (let i = 0; i < this.monsters.length; i++) {
+        this.monsters[i].separateFromPeers(this.monsters);
+      }
     } else if (this.screen === 'playing') {
       if (!this.playerCaught) {
         this.runTimeSeconds += dt;
@@ -788,14 +1025,24 @@ export class MonsterWaterEscapeEngine {
       }
       // Re-check screen in case checkTriggers transitioned into 'victory'
       if (this.screen === 'playing') {
-        this.monster.update({
-          dt,
-          elapsed: this.elapsed,
-          activeGameplay: true,
-          playerPos: this.playerPos,
-          playerInWater: this.inWater,
-          playerInSafeZone: this.isPlayerInSafeZone(),
-        });
+        const playerSafe = this.isPlayerInSafeZone();
+        const playerInWaterZone =
+          this.inWater ||
+          (this.jumpedFromWater && this.playerPos.y <= WATER_CONFIG.surfaceY + 2.4);
+        for (let i = 0; i < this.monsters.length; i++) {
+          this.monsters[i].update({
+            dt,
+            elapsed: this.elapsed,
+            activeGameplay: true,
+            playerPos: this.playerPos,
+            playerInWater: playerInWaterZone,
+            playerInSafeZone: playerSafe,
+          });
+        }
+        for (let i = 0; i < this.monsters.length; i++) {
+          this.monsters[i].separateFromPeers(this.monsters);
+        }
+        this.world.updateShadowFocus(this.playerPos.x, this.playerPos.z);
         this.updateActiveCamera(dt);
       } else {
         this.updateVictoryCamera(this.elapsed);
@@ -803,15 +1050,17 @@ export class MonsterWaterEscapeEngine {
     } else if (this.screen === 'victory') {
       this.playerRig.setFirstPersonMode(false);
       this.playerRig.updateAnimation(dt, 0, true, false, 1);
-      // Monster peacefully wanders in water below, never chasing or attacking
-      this.monster.update({
-        dt,
-        elapsed: this.elapsed,
-        activeGameplay: false,
-        playerPos: this.playerPos,
-        playerInWater: false,
-        playerInSafeZone: true,
-      });
+      // All 3 monsters peacefully wander in water below
+      for (let i = 0; i < this.monsters.length; i++) {
+        this.monsters[i].update({
+          dt,
+          elapsed: this.elapsed,
+          activeGameplay: false,
+          playerPos: this.playerPos,
+          playerInWater: false,
+          playerInSafeZone: true,
+        });
+      }
       this.updateVictoryCamera(this.elapsed);
     }
 
@@ -822,6 +1071,11 @@ export class MonsterWaterEscapeEngine {
       this.emitHud();
     }
 
+    this.frameCounter += 1;
+    if (this.renderer.shadowMap.enabled && (this.frameCounter & 1) === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
     this.renderer.render(this.scene, this.camera);
     this.monitorAndAdaptPerformance(rawDt);
 
@@ -829,13 +1083,13 @@ export class MonsterWaterEscapeEngine {
   }
 
   private updateTitleCamera(elapsed: number, _dt: number): void {
-    // Low-angle Poolrooms orbit showcasing the tan tiled blocks, green water, and towering climbable pillar spiral
-    const angle = elapsed * 0.14 - 0.25;
-    const camX = -4 + Math.sin(angle) * 14;
-    const camZ = 46 + Math.cos(angle) * 10;
-    const camY = 8.4 + Math.sin(elapsed * 0.35) * 1.3;
+    // Sweeping evening vista showcasing the ancient beige temple pillars, milky-white water, fog & spiral climb
+    const angle = elapsed * 0.13 - 0.22;
+    const camX = -8 + Math.sin(angle) * 18;
+    const camZ = 122 + Math.cos(angle) * 12;
+    const camY = 10.5 + Math.sin(elapsed * 0.35) * 1.4;
     this.camera.position.set(camX, camY, camZ);
-    this.camera.lookAt(13, 3.2, 29);
+    this.camera.lookAt(14, 4.2, 86);
   }
 
   private updateVictoryCamera(elapsed: number): void {
@@ -1025,14 +1279,27 @@ export class MonsterWaterEscapeEngine {
     }
 
     if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      this.playerVel.y = this.inWater ? JUMP_VELOCITY * 1.08 : JUMP_VELOCITY;
+      const jumpingFromWater = this.inWater;
+      this.playerVel.y = jumpingFromWater ? JUMP_VELOCITY * 1.08 : JUMP_VELOCITY;
       this.grounded = false;
       this.groundedPlatform = null;
       this.inWater = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
       this.squashY = 1.22;
-      this.audio.playJump();
+      this.audio.playJump(jumpingFromWater);
+
+      if (jumpingFromWater) {
+        this.jumpedFromWater = true;
+        this.wasInWaterRecently = true;
+        this.splashAge = 0;
+        this.splashRing.position.set(
+          this.playerPos.x,
+          WATER_CONFIG.surfaceY + 0.1,
+          this.playerPos.z,
+        );
+        this.notifyMonstersWaterMovement('jump');
+      }
     }
 
     // 5. Gravity & vertical integration
@@ -1055,16 +1322,33 @@ export class MonsterWaterEscapeEngine {
     this.playerPos.z += this.playerVel.z * dt;
     this.playerPos.y += this.playerVel.y * dt;
 
-    // Keep player strictly inside the enclosed Poolrooms chamber walls
-    this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -70, 70);
-    this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -70, 70);
+    // Keep player strictly inside the 8X expanded flooded temple arena bounds
+    const maxBoundX = POOLROOM_CHAMBER.halfWidth - 9;
+    const maxBoundZ = POOLROOM_CHAMBER.halfDepth - 9;
+    this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -maxBoundX, maxBoundX);
+    this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -maxBoundZ, maxBoundZ);
 
     // 6. Platform solid collision (side wall push-out + top landing + underside ceiling block)
+    // Uses spatial hash grid for static platforms + direct check for moving platforms (~14 checks vs ~796)
     let landedPlatform: RuntimePlatform | null = null;
     let bestLandY = -Infinity;
 
-    for (let i = 0; i < this.world.platforms.length; i++) {
-      const plat = this.world.platforms[i];
+    const testPlatform = (plat: RuntimePlatform): void => {
+      const reachX =
+        plat.def.shape === 'box'
+          ? plat.halfWidth + PLAYER_RADIUS + 0.6
+          : plat.radius + PLAYER_RADIUS + 0.6;
+      const reachZ =
+        plat.def.shape === 'box'
+          ? plat.halfDepth + PLAYER_RADIUS + 0.6
+          : plat.radius + PLAYER_RADIUS + 0.6;
+      if (
+        Math.abs(this.playerPos.x - plat.currentPos.x) > reachX ||
+        Math.abs(this.playerPos.z - plat.currentPos.z) > reachZ
+      ) {
+        return;
+      }
+
       const topY = plat.currentPos.y;
       const bottomY = topY - plat.thickness;
 
@@ -1084,7 +1368,7 @@ export class MonsterWaterEscapeEngine {
             bestLandY = topY;
             landedPlatform = plat;
           }
-          continue;
+          return;
         }
 
         // Underside ceiling hit if jumping up beneath a higher platform
@@ -1093,7 +1377,7 @@ export class MonsterWaterEscapeEngine {
         if (headPrev <= bottomY + 0.15 && headNow >= bottomY && this.playerVel.y > 0) {
           this.playerPos.y = bottomY - PLAYER_HEIGHT;
           this.playerVel.y = 0;
-          continue;
+          return;
         }
       }
 
@@ -1124,7 +1408,7 @@ export class MonsterWaterEscapeEngine {
               bestLandY = Math.max(bestLandY, topY);
               landedPlatform = plat;
               this.audio.playJump();
-              continue;
+              return;
             }
 
             if (distSq > 0.0001) {
@@ -1167,7 +1451,7 @@ export class MonsterWaterEscapeEngine {
               bestLandY = Math.max(bestLandY, topY);
               landedPlatform = plat;
               this.audio.playJump();
-              continue;
+              return;
             }
 
             const push = minDist - dist;
@@ -1181,6 +1465,31 @@ export class MonsterWaterEscapeEngine {
           }
         }
       }
+    };
+
+    const CELL = 16;
+    const queryPad = PLAYER_RADIUS + 0.7;
+    const minCx = Math.floor((this.playerPos.x - queryPad) / CELL);
+    const maxCx = Math.floor((this.playerPos.x + queryPad) / CELL);
+    const minCz = Math.floor((this.playerPos.z - queryPad) / CELL);
+    const maxCz = Math.floor((this.playerPos.z + queryPad) / CELL);
+    const stamp = ++this.platformQueryStamp;
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const bucket = this.staticPlatformGrid.get(((cx + 512) << 12) | (cz + 512));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const idx = bucket[i];
+          if (this.staticPlatformStamps[idx] === stamp) continue;
+          this.staticPlatformStamps[idx] = stamp;
+          testPlatform(this.staticPlatforms[idx]);
+        }
+      }
+    }
+
+    for (let i = 0; i < this.movingPlatforms.length; i++) {
+      testPlatform(this.movingPlatforms[i]);
     }
 
     // 6B. Multi-pass solid wall, ruin, pillar, obelisk, tree, brazier & rock-crag collision solver
@@ -1189,13 +1498,19 @@ export class MonsterWaterEscapeEngine {
 
     let justLanded = false;
     if (landedPlatform) {
+      const exitedWaterNow = this.inWater || this.jumpedFromWater || this.wasInWaterRecently;
       this.playerPos.y = bestLandY;
       this.playerVel.y = 0;
       this.grounded = true;
       this.groundedPlatform = landedPlatform;
       this.inWater = false;
+      this.jumpedFromWater = false;
+      this.wasInWaterRecently = false;
 
-      if (!prevGrounded && fallSpeedBeforeLanding > 3.5) {
+      if (exitedWaterNow) {
+        // Distinct "water se niklna" sound when climbing/jumping out of water onto dry stone
+        this.audio.playWaterExit();
+      } else if (!prevGrounded && fallSpeedBeforeLanding > 3.5) {
         justLanded = true;
         this.squashY = 0.8;
         this.audio.playLand(fallSpeedBeforeLanding / 11);
@@ -1276,20 +1591,25 @@ export class MonsterWaterEscapeEngine {
     // Re-enforce solid wall/pillar collision after any rotating-bar knockback
     this.resolveSolidColliders();
 
-    // 8. Dark-blue water surface entry check (non-lethal wading + monster sound hook!)
+    // 8. Deep greenish-blue water entry & continuous movement/running/jumping sensor for all 4 monsters
     if (!this.grounded && this.playerPos.y <= WATER_CONFIG.surfaceY - 0.32) {
       if (!this.inWater) {
         this.inWater = true;
+        this.jumpedFromWater = false;
+        this.wasInWaterRecently = true;
+        this.waterMoveRippleTimer = 0;
+        this.waterStepAccum = 0.16;
         this.splashAge = 0;
         this.splashRing.position.set(
           this.playerPos.x,
           WATER_CONFIG.surfaceY + 0.1,
           this.playerPos.z,
         );
-        this.audio.playSplash();
+        const fallImpact = THREE.MathUtils.clamp(Math.abs(this.playerVel.y) / 11, 0.65, 1.45);
+        this.audio.playWaterFallIn(fallImpact);
         this.shakeIntensity = Math.min(0.3, this.shakeIntensity + 0.14);
         this.showBanner(
-          "Don't splash the water — Climb onto a Safe Block!",
+          "Don't splash or move in the water — Climb onto a Safe Block!",
           'water',
           3.4,
         );
@@ -1304,15 +1624,59 @@ export class MonsterWaterEscapeEngine {
       }
     }
 
-    // 9. Relax squash-and-stretch + play stone footsteps
+    // 9. Relax squash-and-stretch + stone/water running sounds + broadcast ALL water movements
     this.squashY = THREE.MathUtils.damp(this.squashY, 1.0, 12, dt);
 
     const horizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
-    if (this.grounded && horizSpeed > 1.8) {
+
+    if (this.inWater) {
+      const isMovingInWater = horizSpeed > 0.2 || _moveDir.lengthSq() > 0.01;
+      if (isMovingInWater) {
+        const moveKind = horizSpeed > 3.0 ? 'run' : 'move';
+        this.notifyMonstersWaterMovement(moveKind);
+
+        // Rhythmic "water mai runing" slosh-splash steps synced to player speed in water
+        if (horizSpeed > 0.65) {
+          const speedRatio = THREE.MathUtils.clamp(horizSpeed / WATER_MOVE_SPEED, 0.45, 1.2);
+          this.waterStepAccum += dt * (2.6 + speedRatio * 1.4);
+          if (this.waterStepAccum >= 1.0) {
+            this.waterStepAccum = 0;
+            this.audio.playWaterRunStep(speedRatio);
+          }
+        }
+
+        this.waterMoveRippleTimer += dt;
+        if (this.waterMoveRippleTimer >= 0.42) {
+          this.waterMoveRippleTimer = 0;
+          if (this.splashAge > 0.45) {
+            this.splashAge = 0.25;
+            this.splashRing.position.set(
+              this.playerPos.x,
+              WATER_CONFIG.surfaceY + 0.1,
+              this.playerPos.z,
+            );
+          }
+        }
+      } else {
+        this.waterStepAccum = 0.5;
+        // Even while treading water, monsters already hunting read surface disturbance
+        for (let i = 0; i < this.monsters.length; i++) {
+          if (this.monsters[i].getState() === MonsterState.CHASE) {
+            this.monsters[i].onWaterMovement(this.playerPos, this.playerVel, 'move');
+          }
+        }
+      }
+    } else if (this.jumpedFromWater) {
+      // Mid-air after jumping from water: monsters read the jump trajectory until player lands safely
+      this.notifyMonstersWaterMovement('jump');
+    }
+
+    if (this.grounded && horizSpeed > 1.5) {
+      const isRunning = horizSpeed > 4.2;
       this.footstepAccum += dt * (horizSpeed / MOVE_SPEED);
-      if (this.footstepAccum >= 0.34) {
+      if (this.footstepAccum >= (isRunning ? 0.3 : 0.38)) {
         this.footstepAccum = 0;
-        this.audio.playFootstep();
+        this.audio.playFootstep(isRunning);
       }
     } else {
       this.footstepAccum = 0.22;
@@ -1475,8 +1839,10 @@ export class MonsterWaterEscapeEngine {
         document.exitPointerLock();
       }
 
-      // Immediately disengage monster chasing/attacking & prevent any further death triggers
-      this.monster.calmForVictory();
+      // Immediately disengage all 3 monsters & prevent any further death triggers
+      for (let i = 0; i < this.monsters.length; i++) {
+        this.monsters[i].calmForVictory();
+      }
       this.audio.playPortalTrigger();
       this.audio.setAmbientLevel(0.06);
       this.screen = 'victory';
@@ -1501,22 +1867,25 @@ export class MonsterWaterEscapeEngine {
 
     if (this.cameraMode === 'topdown') {
       if (this.playerCaught) {
-        // Dramatic close-in overhead framing centered between caught player and attacking monster
-        const midX = (this.playerPos.x + this.monster.position.x) * 0.5;
-        const midZ = (this.playerPos.z + this.monster.position.z) * 0.5;
-        _camGoal.set(
-          midX + Math.sin(this.topDownOrbitAngle) * 8.5,
-          this.playerPos.y + 9.2,
-          midZ + Math.cos(this.topDownOrbitAngle) * 8.5,
-        );
-        this.camera.position.set(
-          THREE.MathUtils.damp(this.camera.position.x, _camGoal.x, 8, dt) + shakeX,
-          THREE.MathUtils.damp(this.camera.position.y, _camGoal.y, 8, dt) + shakeY,
-          THREE.MathUtils.damp(this.camera.position.z, _camGoal.z, 8, dt),
-        );
-        _camTarget.set(midX, this.playerPos.y + 1.6, midZ);
-        this.camera.lookAt(_camTarget);
-        return;
+        const focusMonster = this.catchingMonster ?? this.monsters[0];
+        if (focusMonster) {
+          // Dramatic close-in overhead framing centered between caught player and attacking monster
+          const midX = (this.playerPos.x + focusMonster.position.x) * 0.5;
+          const midZ = (this.playerPos.z + focusMonster.position.z) * 0.5;
+          _camGoal.set(
+            midX + Math.sin(this.topDownOrbitAngle) * 8.5,
+            this.playerPos.y + 9.2,
+            midZ + Math.cos(this.topDownOrbitAngle) * 8.5,
+          );
+          this.camera.position.set(
+            THREE.MathUtils.damp(this.camera.position.x, _camGoal.x, 8, dt) + shakeX,
+            THREE.MathUtils.damp(this.camera.position.y, _camGoal.y, 8, dt) + shakeY,
+            THREE.MathUtils.damp(this.camera.position.z, _camGoal.z, 8, dt),
+          );
+          _camTarget.set(midX, this.playerPos.y + 1.6, midZ);
+          this.camera.lookAt(_camTarget);
+          return;
+        }
       }
 
       // Tactical Top-Down Roblox Obby Camera with smooth exponential damping
@@ -1558,13 +1927,16 @@ export class MonsterWaterEscapeEngine {
       );
 
       if (this.playerCaught) {
-        // Lock gaze directly onto the attacking monster's towering speaker head during catch sequence
-        _lookAt.set(
-          this.monster.position.x,
-          this.monster.position.y + 2.65,
-          this.monster.position.z,
-        );
-        this.camera.lookAt(_lookAt);
+        const focusMonster = this.catchingMonster ?? this.monsters[0];
+        if (focusMonster) {
+          // Lock gaze directly onto the attacking monster's towering speaker head during catch sequence
+          _lookAt.set(
+            focusMonster.position.x,
+            focusMonster.position.y + 2.65,
+            focusMonster.position.z,
+          );
+          this.camera.lookAt(_lookAt);
+        }
       } else {
         const cosPitch = Math.cos(this.fpPitch);
         _lookAt.set(
@@ -1574,6 +1946,13 @@ export class MonsterWaterEscapeEngine {
         );
         this.camera.lookAt(_lookAt);
       }
+    }
+  }
+
+  private notifyMonstersWaterMovement(kind: 'splash' | 'move' | 'run' | 'jump'): void {
+    if (this.screen !== 'playing' || this.playerCaught) return;
+    for (let i = 0; i < this.monsters.length; i++) {
+      this.monsters[i].onWaterMovement(this.playerPos, this.playerVel, kind);
     }
   }
 
@@ -1590,14 +1969,37 @@ export class MonsterWaterEscapeEngine {
     return this.world.platforms.filter((p) => p.def.safeFromMonster || p.def.kind !== 'moving');
   }
 
+  private getAggregateMonsterStatus(): { state: MonsterState; cooldownRemaining: number } {
+    let state = MonsterState.WANDER;
+    let maxCooldown = 0;
+
+    for (let i = 0; i < this.monsters.length; i++) {
+      const m = this.monsters[i];
+      const ms = m.getState();
+      if (ms === MonsterState.ATTACK) {
+        return { state: MonsterState.ATTACK, cooldownRemaining: 0 };
+      }
+      if (ms === MonsterState.CHASE) {
+        state = MonsterState.CHASE;
+      } else if (ms === MonsterState.SAFE_COOLDOWN) {
+        if (state !== MonsterState.CHASE) state = MonsterState.SAFE_COOLDOWN;
+        maxCooldown = Math.max(maxCooldown, m.getSafeCooldownRemaining());
+      }
+    }
+
+    return { state, cooldownRemaining: maxCooldown };
+  }
+
   private emitHud(): void {
     const label =
       this.activeCheckpointIndex === 0
         ? 'Start'
         : `Checkpoint ${this.activeCheckpointIndex}`;
+    const monsterStatus = this.getAggregateMonsterStatus();
 
     this.onHudUpdate({
       activeCheckpointIndex: this.activeCheckpointIndex,
+      totalCheckpoints: CHECKPOINTS.length,
       activeCheckpointLabel: label,
       checkpointsReached: Array.from(this.checkpointsReached).sort(),
       portalReached: this.portalReached,
@@ -1608,8 +2010,8 @@ export class MonsterWaterEscapeEngine {
       elevation: Math.round(Math.max(0, this.playerPos.y) * 10) / 10,
       bannerMessage: this.bannerMessage,
       bannerTone: this.bannerTone,
-      monsterState: this.monster.getState(),
-      safeCooldownRemaining: Math.ceil(this.monster.getSafeCooldownRemaining() * 10) / 10,
+      monsterState: monsterStatus.state,
+      safeCooldownRemaining: Math.ceil(monsterStatus.cooldownRemaining * 10) / 10,
       playerCaught: this.playerCaught,
       runTimeSeconds: Math.round(this.runTimeSeconds * 10) / 10,
       catchesCount: this.catchesCount,
@@ -1619,11 +2021,17 @@ export class MonsterWaterEscapeEngine {
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
+    cancelAnimationFrame(this.resizeRafId);
     clearTimeout(this.frameId);
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
 
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('orientationchange', this.boundResize);
     window.visualViewport?.removeEventListener('resize', this.boundResize);
+    window.visualViewport?.removeEventListener('scroll', this.boundResize);
+    document.removeEventListener('fullscreenchange', this.boundResize);
+    window.screen?.orientation?.removeEventListener?.('change', this.boundResize);
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
@@ -1641,7 +2049,9 @@ export class MonsterWaterEscapeEngine {
       document.exitPointerLock();
     }
 
-    this.monster.dispose();
+    for (let i = 0; i < this.monsters.length; i++) {
+      this.monsters[i].dispose();
+    }
     this.world.dispose();
     this.playerRig.dispose();
     this.textures.dispose();

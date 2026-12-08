@@ -22,6 +22,7 @@ import {
 
 const INITIAL_HUD: HudSnapshot = {
   activeCheckpointIndex: 0,
+  totalCheckpoints: 4,
   activeCheckpointLabel: 'Start',
   checkpointsReached: [],
   portalReached: false,
@@ -58,6 +59,51 @@ export default function App() {
   const [showJoystick, setShowJoystick] = useState(true);
   const [muted, setMuted] = useState(false);
   const { isPortraitBlocked, requestLandscapeLock } = useLandscapeEnforcement();
+  const [viewportBox, setViewportBox] = useState<{
+    width: number;
+    height: number;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  // Sync root container to the exact live visualViewport so tablet browser bars/rotations never clip the screen
+  useEffect(() => {
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      if (vv) {
+        setViewportBox({
+          width: Math.round(vv.width),
+          height: Math.round(vv.height),
+          top: Math.round(vv.offsetTop),
+          left: Math.round(vv.offsetLeft),
+        });
+      } else {
+        setViewportBox({
+          width: window.innerWidth,
+          height: window.innerHeight,
+          top: 0,
+          left: 0,
+        });
+      }
+    };
+
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.addEventListener('orientationchange', syncViewport);
+    document.addEventListener('fullscreenchange', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    window.visualViewport?.addEventListener('scroll', syncViewport);
+    window.screen?.orientation?.addEventListener?.('change', syncViewport);
+
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.removeEventListener('orientationchange', syncViewport);
+      document.removeEventListener('fullscreenchange', syncViewport);
+      window.visualViewport?.removeEventListener('resize', syncViewport);
+      window.visualViewport?.removeEventListener('scroll', syncViewport);
+      window.screen?.orientation?.removeEventListener?.('change', syncViewport);
+    };
+  }, []);
 
   const screenRef = useRef<GameScreen>(screen);
   screenRef.current = screen;
@@ -198,22 +244,42 @@ export default function App() {
   }, []);
 
   return (
-    <div className="relative h-[100dvh] w-[100dvw] overflow-hidden bg-[#060b16]">
+    <div
+      className="fixed overflow-hidden bg-[#060b16]"
+      style={
+        viewportBox
+          ? {
+              top: `${viewportBox.top}px`,
+              left: `${viewportBox.left}px`,
+              width: `${viewportBox.width}px`,
+              height: `${viewportBox.height}px`,
+            }
+          : { inset: 0, width: '100%', height: '100%' }
+      }
+    >
       {/* Dedicated isolated WebGL canvas container */}
       <div
         ref={canvasMountRef}
-        className="absolute inset-0 h-full w-full"
+        className="absolute inset-0 h-full w-full overflow-hidden"
         aria-label="Monster Water Escape 3D Viewport"
       />
 
       {/* TITLE SCREEN OVERLAY */}
       {screen === 'title' && !isPortraitBlocked && (
-        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between bg-gradient-to-b from-[#040814]/82 via-[#040814]/25 to-[#040814]/88 px-6 py-4 sm:py-8">
-          <div className="mx-auto mt-1 flex max-w-2xl flex-col items-center text-center sm:mt-4">
-            {/* Bespoke SVG Title Lockup */}
+        <div
+          className="pointer-events-none absolute inset-0 z-30 flex flex-col justify-between bg-gradient-to-b from-[#040814]/82 via-[#040814]/25 to-[#040814]/88 px-5 py-3 md:px-8 md:py-5 lg:py-7"
+          style={{
+            paddingTop: 'max(0.75rem, var(--safe-top))',
+            paddingBottom: 'max(0.75rem, var(--safe-bottom))',
+            paddingLeft: 'max(1.25rem, var(--safe-left))',
+            paddingRight: 'max(1.25rem, var(--safe-right))',
+          }}
+        >
+          <div className="mx-auto flex max-w-2xl flex-col items-center text-center">
+            {/* Bespoke SVG Title Lockup — scales cleanly by both width and viewport height for tablets */}
             <svg
               viewBox="0 0 640 156"
-              className="w-full max-w-[360px] drop-shadow-[0_6px_22px_rgba(0,0,0,0.85)] sm:max-w-[540px]"
+              className="h-auto max-h-[26vh] w-full max-w-[min(500px,76vw)] drop-shadow-[0_6px_22px_rgba(0,0,0,0.85)] lg:max-h-[28vh] lg:max-w-[540px]"
               role="img"
               aria-label="Monster Water Escape"
             >
@@ -273,17 +339,17 @@ export default function App() {
               />
             </svg>
 
-            <p className="mt-3 text-sm font-medium text-slate-100 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
-              Don&apos;t Splash the Water · Sound-Hunting Poolrooms Survival
+            <p className="mt-1.5 text-xs font-medium text-amber-50 drop-shadow-[0_1px_5px_rgba(0,0,0,0.92)] md:mt-2.5 md:text-sm">
+              Don&apos;t Splash the Water · 4 Monsters · 4 Checkpoints · Flooded Evening Temple
             </p>
           </div>
 
-          <div className="mx-auto mb-3 flex flex-col items-center gap-3.5 sm:mb-4">
+          <div className="mx-auto flex flex-col items-center gap-2.5 md:gap-3.5">
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={startGame}
-                className="flex items-center gap-2.5 rounded-xl border border-sky-300/45 bg-[#122645] px-8 py-3.5 text-base font-semibold text-white shadow-[0_10px_30px_rgba(3,10,24,0.75)] transition-colors duration-150 hover:border-sky-200/75 hover:bg-[#19335c] active:scale-[0.98]"
+                className="flex items-center gap-2.5 rounded-xl border border-sky-300/45 bg-[#122645] px-7 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(3,10,24,0.75)] transition-colors duration-150 hover:border-sky-200/75 hover:bg-[#19335c] active:scale-[0.98] md:px-8 md:py-3.5 md:text-base"
               >
                 <Play className="h-4 w-4 fill-current" />
                 <span>Start Course</span>
@@ -296,13 +362,13 @@ export default function App() {
                 onClick={handleToggleMute}
                 aria-label={muted ? 'Unmute audio' : 'Mute audio'}
                 title={muted ? 'Unmute audio' : 'Mute audio'}
-                className="flex items-center justify-center rounded-xl border border-slate-400/25 bg-[#081224]/90 p-3.5 text-slate-200 shadow-lg transition-colors hover:bg-slate-800/80 hover:text-white"
+                className="flex items-center justify-center rounded-xl border border-slate-400/25 bg-[#081224]/90 p-3 text-slate-200 shadow-lg transition-colors hover:bg-slate-800/80 hover:text-white md:p-3.5"
               >
                 {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
             </div>
 
-            <p className="text-center text-xs tracking-wide text-slate-300/90">
+            <p className="text-center text-[11px] tracking-wide text-slate-300/90 md:text-xs">
               WASD / Joystick Move · Space Jump · R Respawn · Esc Pause
             </p>
           </div>
@@ -333,17 +399,17 @@ export default function App() {
 
       {/* PAUSE MODAL */}
       {screen === 'paused' && !isPortraitBlocked && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#040914]/78 px-4">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-500/30 bg-[#0a1426] p-6 shadow-2xl">
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#040914]/78 p-4">
+          <div className="max-h-[calc(100%-1.5rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-slate-500/30 bg-[#0a1426] p-5 shadow-2xl md:p-6">
             <h2 className="font-display text-2xl font-semibold tracking-wide text-slate-100">
               Paused
             </h2>
             <p className="mt-1.5 text-xs text-slate-300">
-              Active spawn: {hud.activeCheckpointLabel} · Checkpoints {hud.checkpointsReached.length}/2 ·{' '}
+              Active spawn: {hud.activeCheckpointLabel} · Checkpoints {hud.checkpointsReached.length}/{hud.totalCheckpoints} ·{' '}
               {formatTime(hud.runTimeSeconds)}
             </p>
 
-            <div className="mt-6 flex flex-col gap-2.5">
+            <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={resumeGame}
@@ -379,21 +445,21 @@ export default function App() {
 
       {/* VICTORY SCREEN OVERLAY */}
       {screen === 'victory' && !isPortraitBlocked && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(24,18,54,0.68)_0%,rgba(4,9,20,0.92)_100%)] px-4">
-          <div className="w-full max-w-md rounded-2xl border border-violet-400/40 bg-[#091224]/95 p-7 text-center shadow-[0_24px_60px_rgba(0,0,0,0.85)] sm:p-8">
-            <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full border border-violet-300/45 bg-[#1a1542] text-violet-200 shadow-lg">
-              <Trophy className="h-7 w-7" />
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(24,18,54,0.68)_0%,rgba(4,9,20,0.92)_100%)] p-4">
+          <div className="max-h-[calc(100%-1.5rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-violet-400/40 bg-[#091224]/95 p-5 text-center shadow-[0_24px_60px_rgba(0,0,0,0.85)] md:p-7">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-violet-300/45 bg-[#1a1542] text-violet-200 shadow-lg md:mb-4 md:h-14 md:w-14">
+              <Trophy className="h-6 w-6 md:h-7 md:w-7" />
             </div>
 
-            <h1 className="font-display text-4xl font-bold tracking-[0.14em] text-white drop-shadow-[0_2px_12px_rgba(139,92,246,0.45)] sm:text-5xl">
+            <h1 className="font-display text-3xl font-bold tracking-[0.14em] text-white drop-shadow-[0_2px_12px_rgba(139,92,246,0.45)] md:text-5xl">
               YOU WIN!
             </h1>
 
-            <p className="mt-2.5 text-xs font-semibold tracking-[0.22em] text-violet-200 uppercase">
+            <p className="mt-2 text-xs font-semibold tracking-[0.22em] text-violet-200 uppercase">
               MONSTER WATER ESCAPE COMPLETED
             </p>
 
-            <p className="mt-3 text-sm text-slate-200">
+            <p className="mt-2 text-sm text-slate-200">
               Congratulations! You escaped the monster.
             </p>
 
@@ -411,7 +477,7 @@ export default function App() {
                   Checkpoints
                 </span>
                 <span className="mt-0.5 font-mono-tabular text-sm font-semibold text-teal-200">
-                  {victorySummary?.checkpointsReached ?? hud.checkpointsReached.length}/2
+                  {victorySummary?.checkpointsReached ?? hud.checkpointsReached.length}/{hud.totalCheckpoints}
                 </span>
               </div>
               <span aria-hidden="true" className="h-6 w-px bg-slate-700/70" />

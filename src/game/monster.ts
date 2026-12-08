@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WATER_CONFIG } from './mapData';
+import { mergeMeshesByMaterial } from './meshBatch';
 import {
   MonsterState,
   RuntimePlatform,
@@ -13,6 +14,13 @@ interface WaterObstacle {
   halfWidth: number;
   halfDepth: number;
   radius: number;
+  lastStamp: number;
+}
+
+const OBSTACLE_CELL_SIZE = 16;
+
+function obstacleCellKey(cx: number, cz: number): number {
+  return ((cx + 512) << 12) | (cz + 512);
 }
 
 export interface MonsterUpdateContext {
@@ -31,7 +39,13 @@ export interface MonsterCallbacks {
   onCooldownFinished?: () => void;
   onPlayerCaught?: () => void;
   onAttackComplete?: () => void;
-  onMonsterStep?: (proximity: number) => void;
+  onMonsterStep?: (proximity: number, isChasing: boolean) => void;
+}
+
+export interface MonsterSpawnOptions {
+  preferredSpawn?: [number, number];
+  speedScale?: number;
+  lowPowerGpu?: boolean;
 }
 
 // Reusable scratch vectors (zero per-frame GC allocations)
@@ -288,8 +302,168 @@ interface QuadrupedRig {
   rearRightHip: THREE.Group;
   rearRightKnee: THREE.Group;
   wakeRing: THREE.Mesh;
-  speakerCoreMat: THREE.MeshStandardMaterial;
+  speakerCoreMat: THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
   dispose: () => void;
+}
+
+interface SharedMonsterAssets {
+  skinMat: THREE.Material;
+  darkSkinMat: THREE.Material;
+  sinewMat: THREE.Material;
+  speakerMetalMat: THREE.Material;
+  speakerInnerMat: THREE.Material;
+  clawMat: THREE.Material;
+  wakeMat: THREE.MeshBasicMaterial;
+  refCount: number;
+  disposeAll: () => void;
+}
+
+const sharedMonsterAssetCache = new Map<boolean, SharedMonsterAssets>();
+
+function acquireSharedMonsterAssets(lowPowerGpu: boolean): {
+  assets: SharedMonsterAssets;
+  release: () => void;
+} {
+  let cached = sharedMonsterAssetCache.get(lowPowerGpu);
+  if (!cached) {
+    const disposables: Array<{ dispose: () => void }> = [];
+    const skin = createMonsterSkinTextures();
+    const sinewTex = createSinewTexture();
+    const speakerShellTex = createRustedSpeakerTexture();
+    const speakerInnerTex = createSpeakerInteriorTexture();
+    disposables.push(skin.albedo, skin.bump, sinewTex, speakerShellTex, speakerInnerTex);
+
+    const skinMat = lowPowerGpu
+      ? new THREE.MeshLambertMaterial({
+          color: 0xb6bbc0,
+          map: skin.albedo,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xb6bbc0,
+          map: skin.albedo,
+          bumpMap: skin.bump,
+          bumpScale: 0.1,
+          roughness: 0.72,
+          metalness: 0.06,
+        });
+
+    const darkSkinMat = lowPowerGpu
+      ? new THREE.MeshLambertMaterial({
+          color: 0x676c72,
+          map: skin.albedo,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x676c72,
+          map: skin.albedo,
+          bumpMap: skin.bump,
+          bumpScale: 0.11,
+          roughness: 0.82,
+          metalness: 0.08,
+        });
+
+    const sinewMat = lowPowerGpu
+      ? new THREE.MeshLambertMaterial({
+          color: 0x7c3335,
+          map: sinewTex,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x7c3335,
+          map: sinewTex,
+          bumpMap: skin.bump,
+          bumpScale: 0.09,
+          roughness: 0.64,
+          metalness: 0.12,
+        });
+
+    const speakerMetalMat = lowPowerGpu
+      ? new THREE.MeshLambertMaterial({
+          color: 0x45484f,
+          map: speakerShellTex,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x3b3d42,
+          map: speakerShellTex,
+          roughness: 0.48,
+          metalness: 0.72,
+        });
+
+    const speakerInnerMat = lowPowerGpu
+      ? new THREE.MeshLambertMaterial({
+          color: 0xa62626,
+          map: speakerInnerTex,
+          emissive: 0x5c0c0c,
+          emissiveIntensity: 0.5,
+          side: THREE.BackSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xa62626,
+          map: speakerInnerTex,
+          emissive: 0x5c0c0c,
+          emissiveIntensity: 0.45,
+          roughness: 0.45,
+          metalness: 0.55,
+          side: THREE.BackSide,
+        });
+
+    const clawMat = lowPowerGpu
+      ? new THREE.MeshLambertMaterial({
+          color: 0x1e2126,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x16181b,
+          roughness: 0.3,
+          metalness: 0.42,
+        });
+
+    const wakeMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3d8,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    disposables.push(
+      skinMat,
+      darkSkinMat,
+      sinewMat,
+      speakerMetalMat,
+      speakerInnerMat,
+      clawMat,
+      wakeMat,
+    );
+
+    cached = {
+      skinMat,
+      darkSkinMat,
+      sinewMat,
+      speakerMetalMat,
+      speakerInnerMat,
+      clawMat,
+      wakeMat,
+      refCount: 0,
+      disposeAll: () => {
+        for (const d of disposables) d.dispose();
+      },
+    };
+    sharedMonsterAssetCache.set(lowPowerGpu, cached);
+  }
+
+  cached.refCount += 1;
+  let released = false;
+  const entry = cached;
+  return {
+    assets: entry,
+    release: () => {
+      if (released) return;
+      released = true;
+      entry.refCount -= 1;
+      if (entry.refCount <= 0) {
+        entry.disposeAll();
+        sharedMonsterAssetCache.delete(lowPowerGpu);
+      }
+    },
+  };
 }
 
 /**
@@ -304,95 +478,40 @@ interface QuadrupedRig {
  *
  * Local +Z faces forward.
  */
-function buildMonsterRig(): QuadrupedRig {
+function buildMonsterRig(lowPowerGpu: boolean): QuadrupedRig {
   const disposables: Array<{ dispose: () => void }> = [];
   const trackGeo = <T extends THREE.BufferGeometry>(geo: T): T => {
     disposables.push(geo);
     return geo;
   };
 
-  const skin = createMonsterSkinTextures();
-  const sinewTex = createSinewTexture();
-  const speakerShellTex = createRustedSpeakerTexture();
-  const speakerInnerTex = createSpeakerInteriorTexture();
-  disposables.push(skin.albedo, skin.bump, sinewTex, speakerShellTex, speakerInnerTex);
-
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xb6bbc0,
-    map: skin.albedo,
-    bumpMap: skin.bump,
-    bumpScale: 0.1,
-    roughness: 0.72,
-    metalness: 0.06,
-  });
-
-  const darkSkinMat = new THREE.MeshStandardMaterial({
-    color: 0x676c72,
-    map: skin.albedo,
-    bumpMap: skin.bump,
-    bumpScale: 0.11,
-    roughness: 0.82,
-    metalness: 0.08,
-  });
-
-  const sinewMat = new THREE.MeshStandardMaterial({
-    color: 0x7c3335,
-    map: sinewTex,
-    bumpMap: skin.bump,
-    bumpScale: 0.09,
-    roughness: 0.64,
-    metalness: 0.12,
-  });
-
-  const speakerMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x3b3d42,
-    map: speakerShellTex,
-    roughness: 0.48,
-    metalness: 0.72,
-  });
-
-  const speakerInnerMat = new THREE.MeshStandardMaterial({
-    color: 0xa62626,
-    map: speakerInnerTex,
-    emissive: 0x5c0c0c,
-    emissiveIntensity: 0.45,
-    roughness: 0.45,
-    metalness: 0.55,
-    side: THREE.BackSide,
-  });
-
-  const clawMat = new THREE.MeshStandardMaterial({
-    color: 0x16181b,
-    roughness: 0.3,
-    metalness: 0.42,
-  });
-
-  const speakerCoreMat = new THREE.MeshStandardMaterial({
-    color: 0x8f1d1d,
-    emissive: 0xdc2626,
-    emissiveIntensity: 0.42,
-    roughness: 0.3,
-    metalness: 0.28,
-  });
-
-  const wakeMat = new THREE.MeshBasicMaterial({
-    color: 0xd8f3e8,
-    transparent: true,
-    opacity: 0.38,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-
-  disposables.push(
+  const { assets, release: releaseSharedAssets } = acquireSharedMonsterAssets(lowPowerGpu);
+  const {
     skinMat,
     darkSkinMat,
     sinewMat,
     speakerMetalMat,
     speakerInnerMat,
     clawMat,
-    speakerCoreMat,
     wakeMat,
-  );
+  } = assets;
+
+  // Per-monster pulsing crimson acoustic core material so each monster animates independently
+  const speakerCoreMat = lowPowerGpu
+    ? new THREE.MeshLambertMaterial({
+        color: 0x8f1d1d,
+        emissive: 0xdc2626,
+        emissiveIntensity: 0.42,
+      })
+    : new THREE.MeshStandardMaterial({
+        color: 0x8f1d1d,
+        emissive: 0xdc2626,
+        emissiveIntensity: 0.42,
+        roughness: 0.3,
+        metalness: 0.28,
+      });
+
+  disposables.push(speakerCoreMat);
 
   const root = new THREE.Group();
   const bodyPivot = new THREE.Group();
@@ -727,11 +846,40 @@ function buildMonsterRig(): QuadrupedRig {
   const rightHorn = createOutwardSpeakerHorn(1);
 
   // Subtle churning water wake ring surrounding the beast at water level
-  const wakeGeo = trackGeo(new THREE.RingGeometry(1.35, 2.3, 24));
+  const wakeGeo = trackGeo(new THREE.RingGeometry(1.35, 2.3, lowPowerGpu ? 16 : 24));
   wakeGeo.rotateX(-Math.PI / 2);
   const wakeRing = new THREE.Mesh(wakeGeo, wakeMat);
   wakeRing.position.y = WATER_CONFIG.surfaceY + 0.06;
   root.add(wakeRing);
+
+  // Normalize shadow flags before merging so same-material sub-parts collapse into minimal draw calls
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const mesh = obj as THREE.Mesh;
+      if (lowPowerGpu) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+      } else if (mesh !== wakeRing) {
+        mesh.receiveShadow = mesh.castShadow;
+      }
+    }
+  });
+
+  // Batch rigid sub-meshes per articulated bone group (~74 draw calls -> ~24 draw calls per monster)
+  const boneGroups = [
+    chestGroup,
+    bodyPivot,
+    fl.elbow,
+    fr.elbow,
+    rl.knee,
+    rr.knee,
+    headPivot,
+    leftHorn,
+    rightHorn,
+  ];
+  for (let i = 0; i < boneGroups.length; i++) {
+    mergeMeshesByMaterial(boneGroups[i], disposables, { directChildrenOnly: true });
+  }
 
   return {
     root,
@@ -753,6 +901,7 @@ function buildMonsterRig(): QuadrupedRig {
     speakerCoreMat,
     dispose: () => {
       for (const d of disposables) d.dispose();
+      releaseSharedAssets();
     },
   };
 }
@@ -789,19 +938,32 @@ export class WaterMonster {
   private attackCompleteFired = false;
 
   private readonly waterObstacles: WaterObstacle[] = [];
+  private readonly obstacleGrid = new Map<number, WaterObstacle[]>();
+  private obstacleQueryStamp = 0;
   private readonly callbacks: MonsterCallbacks;
+  private readonly preferredSpawn: [number, number];
+  private readonly speedScale: number;
 
   constructor(
     platforms: RuntimePlatform[],
     solidColliders: SolidCollider[],
     callbacks: MonsterCallbacks = {},
+    options: MonsterSpawnOptions = {},
   ) {
     this.callbacks = callbacks;
-    this.rig = buildMonsterRig();
+    this.preferredSpawn = options.preferredSpawn ?? [-32, 86];
+    this.speedScale = options.speedScale ?? 1.0;
+    this.rig = buildMonsterRig(options.lowPowerGpu ?? false);
     this.buildWaterObstacles(platforms, solidColliders);
 
-    // Spawn cleanly in an open central-west water lane visible down the foggy hall
-    const startPos = this.findOpenWaterPoint(-20, 26, 0, 0, 0);
+    // Spawn cleanly in the assigned open-water zone across the 8X temple basin
+    const startPos = this.findOpenWaterPoint(
+      this.preferredSpawn[0],
+      this.preferredSpawn[1],
+      0,
+      130,
+      28,
+    );
     this.position.copy(startPos);
     this.rig.root.position.copy(this.position);
     this.pickNewWanderTarget();
@@ -822,14 +984,43 @@ export class WaterMonster {
    * Hears splashes anywhere across the entire water area (no distance limit).
    */
   public onWaterSplash(splashPos: THREE.Vector3): void {
+    this.onWaterMovement(splashPos, null, 'splash');
+  }
+
+  /**
+   * Reads EVERY player movement in or leaping from the water — wading, running, jumping,
+   * and splash landings — across the entire 8X water basin with predictive intercept lead.
+   */
+  public onWaterMovement(
+    playerPos: THREE.Vector3,
+    playerVel: THREE.Vector3 | null,
+    kind: 'splash' | 'move' | 'run' | 'jump',
+  ): void {
     // Never interrupt an active catch sequence or reset transition
     if (this.state === MonsterState.ATTACK || this.state === MonsterState.RESET) {
       return;
     }
 
+    const dist = Math.hypot(playerPos.x - this.position.x, playerPos.z - this.position.z);
+    let leadTime =
+      kind === 'jump'
+        ? 0.42
+        : kind === 'run'
+          ? 0.3
+          : kind === 'move'
+            ? 0.16
+            : 0;
+    // Smoothly taper prediction when closing in so the monster drives straight onto the player
+    if (dist < 9.0) {
+      leadTime *= dist / 9.0;
+    }
+
+    const rawX = playerPos.x + (playerVel ? playerVel.x * leadTime : 0);
+    const rawZ = playerPos.z + (playerVel ? playerVel.z * leadTime : 0);
+
     const bounds = WATER_CONFIG.monsterPatrolBounds;
-    const tx = THREE.MathUtils.clamp(splashPos.x, bounds.minX + 2.2, bounds.maxX - 2.2);
-    const tz = THREE.MathUtils.clamp(splashPos.z, bounds.minZ + 2.2, bounds.maxZ - 2.2);
+    const tx = THREE.MathUtils.clamp(rawX, bounds.minX + 2.2, bounds.maxX - 2.2);
+    const tz = THREE.MathUtils.clamp(rawZ, bounds.minZ + 2.2, bounds.maxZ - 2.2);
     this.lastSplashTarget.set(tx, WATER_CONFIG.surfaceY, tz);
     this.arrivedAtSplash = false;
 
@@ -858,11 +1049,11 @@ export class WaterMonster {
     this.stuckTimer = 0;
 
     const spawn = this.findOpenWaterPoint(
-      -avoidPos.x * 0.45,
-      -avoidPos.z * 0.45,
+      this.preferredSpawn[0] - avoidPos.x * 0.2,
+      this.preferredSpawn[1] - avoidPos.z * 0.2,
       avoidPos.x,
       avoidPos.z,
-      26,
+      44,
     );
     this.position.copy(spawn);
     this.rig.root.position.copy(this.position);
@@ -874,7 +1065,38 @@ export class WaterMonster {
   }
 
   /**
-   * Immediately halts chasing and attacking when the player escapes through the Final Portal.
+   * Keeps multiple monsters separated so the pack spreads out naturally instead of overlapping.
+   */
+  public separateFromPeers(peers: WaterMonster[]): void {
+    if (this.state === MonsterState.ATTACK || this.state === MonsterState.RESET) return;
+    const minDist = 4.6;
+    const minDistSq = minDist * minDist;
+    let pushed = false;
+
+    for (let i = 0; i < peers.length; i++) {
+      const other = peers[i];
+      if (other === this) continue;
+      const dx = this.position.x - other.position.x;
+      const dz = this.position.z - other.position.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minDistSq && dSq > 0.0001) {
+        const d = Math.sqrt(dSq);
+        const push = (minDist - d) * 0.5;
+        this.position.x += (dx / d) * push;
+        this.position.z += (dz / d) * push;
+        pushed = true;
+      }
+    }
+
+    if (pushed) {
+      this.resolveWaterObstacles();
+      this.rig.root.position.set(this.position.x, WATER_CONFIG.surfaceY, this.position.z);
+    }
+  }
+
+  /**
+   * Immediately halts chasing and attacking when the player escapes through the Final Portal
+   * or when another monster catches the player.
    */
   public calmForVictory(): void {
     this.state = MonsterState.WANDER;
@@ -989,9 +1211,10 @@ export class WaterMonster {
       }
     }
 
-    // Play heavy spatial water-step thuds synced to quadrupedal stride
+    // Play heavy spatial water-running slams & churning splashes synced to quadrupedal stride
     if (this.currentSpeed > 1.2 && this.state !== MonsterState.ATTACK && this.state !== MonsterState.RESET) {
-      const stepRate = this.state === MonsterState.CHASE ? 5.2 : 2.9;
+      const isChasing = this.state === MonsterState.CHASE;
+      const stepRate = isChasing ? 5.4 : 2.9;
       this.stepAccum += dt * stepRate;
       if (this.stepAccum >= 1.0) {
         this.stepAccum = 0;
@@ -999,8 +1222,9 @@ export class WaterMonster {
           playerPos.x - this.position.x,
           playerPos.z - this.position.z,
         );
-        const proximity = THREE.MathUtils.clamp(1 - dist / 46, 0, 1);
-        this.callbacks.onMonsterStep?.(proximity);
+        const hearDist = isChasing ? 72 : 52;
+        const proximity = THREE.MathUtils.clamp(1 - dist / hearDist, 0, 1);
+        this.callbacks.onMonsterStep?.(proximity, isChasing);
       }
     }
 
@@ -1039,11 +1263,17 @@ export class WaterMonster {
       return;
     }
 
-    this.moveTowardPoint(this.wanderTarget.x, this.wanderTarget.z, WANDER_SPEED, 9.5, dt);
+    this.moveTowardPoint(
+      this.wanderTarget.x,
+      this.wanderTarget.z,
+      WANDER_SPEED * this.speedScale,
+      9.5,
+      dt,
+    );
 
     // If blocked against a cluster of blocks, pick a fresh open-water destination cleanly
     const moved = _prevPos.distanceTo(this.position);
-    if (moved < WANDER_SPEED * dt * 0.2) {
+    if (moved < WANDER_SPEED * this.speedScale * dt * 0.2) {
       this.stuckTimer += dt;
       if (this.stuckTimer > 0.6) {
         this.stuckTimer = 0;
@@ -1068,7 +1298,7 @@ export class WaterMonster {
       // without ever tracking the player's live position!
       this.currentSpeed = THREE.MathUtils.damp(
         this.currentSpeed,
-        1.8 * MONSTER_SPEED_MULTIPLIER,
+        1.8 * MONSTER_SPEED_MULTIPLIER * this.speedScale,
         8,
         dt,
       );
@@ -1082,14 +1312,14 @@ export class WaterMonster {
     this.moveTowardPoint(
       this.lastSplashTarget.x,
       this.lastSplashTarget.z,
-      CHASE_SPEED,
+      CHASE_SPEED * this.speedScale,
       16.0,
       dt,
     );
 
     // If blocked head-on by a wide platform while chasing, flip avoidance turn cleanly
     const moved = _prevPos.distanceTo(this.position);
-    if (moved < CHASE_SPEED * dt * 0.14) {
+    if (moved < CHASE_SPEED * this.speedScale * dt * 0.14) {
       this.stuckTimer += dt;
       if (this.stuckTimer > 0.35) {
         this.stuckTimer = 0;
@@ -1172,6 +1402,27 @@ export class WaterMonster {
     }
   }
 
+  private insertObstacleIntoGrid(ob: WaterObstacle): void {
+    const extX = ob.shape === 'box' ? ob.halfWidth : ob.radius;
+    const extZ = ob.shape === 'box' ? ob.halfDepth : ob.radius;
+    const minCx = Math.floor((ob.x - extX) / OBSTACLE_CELL_SIZE);
+    const maxCx = Math.floor((ob.x + extX) / OBSTACLE_CELL_SIZE);
+    const minCz = Math.floor((ob.z - extZ) / OBSTACLE_CELL_SIZE);
+    const maxCz = Math.floor((ob.z + extZ) / OBSTACLE_CELL_SIZE);
+
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const key = obstacleCellKey(cx, cz);
+        let cell = this.obstacleGrid.get(key);
+        if (!cell) {
+          cell = [];
+          this.obstacleGrid.set(key, cell);
+        }
+        cell.push(ob);
+      }
+    }
+  }
+
   private buildWaterObstacles(
     platforms: RuntimePlatform[],
     solidColliders: SolidCollider[],
@@ -1183,14 +1434,17 @@ export class WaterMonster {
       const topY = p.def.position[1];
       const bottomY = topY - p.thickness;
       if (bottomY <= 1.25 && topY >= -0.4) {
-        this.waterObstacles.push({
+        const ob: WaterObstacle = {
           shape: p.def.shape === 'box' ? 'box' : 'cylinder',
           x: p.def.position[0],
           z: p.def.position[2],
           halfWidth: p.halfWidth + 0.05,
           halfDepth: p.halfDepth + 0.05,
           radius: p.radius + 0.05,
-        });
+          lastStamp: 0,
+        };
+        this.waterObstacles.push(ob);
+        this.insertObstacleIntoGrid(ob);
       }
     }
 
@@ -1198,14 +1452,17 @@ export class WaterMonster {
     for (let i = 0; i < solidColliders.length; i++) {
       const c = solidColliders[i];
       if (c.minY <= 1.4 && c.maxY >= -0.4) {
-        this.waterObstacles.push({
+        const ob: WaterObstacle = {
           shape: c.shape,
           x: c.x,
           z: c.z,
           halfWidth: (c.halfWidth ?? 0.5) + 0.05,
           halfDepth: (c.halfDepth ?? 0.5) + 0.05,
           radius: (c.radius ?? 0.5) + 0.05,
-        });
+          lastStamp: 0,
+        };
+        this.waterObstacles.push(ob);
+        this.insertObstacleIntoGrid(ob);
       }
     }
   }
@@ -1216,20 +1473,36 @@ export class WaterMonster {
       return true;
     }
     const rSq = radius * radius;
+    const stamp = ++this.obstacleQueryStamp;
+    const minCx = Math.floor((x - radius) / OBSTACLE_CELL_SIZE);
+    const maxCx = Math.floor((x + radius) / OBSTACLE_CELL_SIZE);
+    const minCz = Math.floor((z - radius) / OBSTACLE_CELL_SIZE);
+    const maxCz = Math.floor((z + radius) / OBSTACLE_CELL_SIZE);
 
-    for (let i = 0; i < this.waterObstacles.length; i++) {
-      const ob = this.waterObstacles[i];
-      const dx = x - ob.x;
-      const dz = z - ob.z;
-      if (ob.shape === 'box') {
-        const cx = THREE.MathUtils.clamp(dx, -ob.halfWidth, ob.halfWidth);
-        const cz = THREE.MathUtils.clamp(dz, -ob.halfDepth, ob.halfDepth);
-        const ox = dx - cx;
-        const oz = dz - cz;
-        if (ox * ox + oz * oz < rSq) return true;
-      } else {
-        const minR = ob.radius + radius;
-        if (dx * dx + dz * dz < minR * minR) return true;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        const cell = this.obstacleGrid.get(obstacleCellKey(cx, cz));
+        if (!cell) continue;
+        for (let i = 0; i < cell.length; i++) {
+          const ob = cell[i];
+          if (ob.lastStamp === stamp) continue;
+          ob.lastStamp = stamp;
+
+          const dx = x - ob.x;
+          const dz = z - ob.z;
+          if (ob.shape === 'box') {
+            if (Math.abs(dx) > ob.halfWidth + radius || Math.abs(dz) > ob.halfDepth + radius) continue;
+            const cxClamp = THREE.MathUtils.clamp(dx, -ob.halfWidth, ob.halfWidth);
+            const czClamp = THREE.MathUtils.clamp(dz, -ob.halfDepth, ob.halfDepth);
+            const ox = dx - cxClamp;
+            const oz = dz - czClamp;
+            if (ox * ox + oz * oz < rSq) return true;
+          } else {
+            const minR = ob.radius + radius;
+            if (Math.abs(dx) > minR || Math.abs(dz) > minR) continue;
+            if (dx * dx + dz * dz < minR * minR) return true;
+          }
+        }
       }
     }
     return false;
@@ -1240,44 +1513,60 @@ export class WaterMonster {
     const rSq = r * r;
 
     for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < this.waterObstacles.length; i++) {
-        const ob = this.waterObstacles[i];
-        const dx = this.position.x - ob.x;
-        const dz = this.position.z - ob.z;
+      const stamp = ++this.obstacleQueryStamp;
+      const minCx = Math.floor((this.position.x - r) / OBSTACLE_CELL_SIZE);
+      const maxCx = Math.floor((this.position.x + r) / OBSTACLE_CELL_SIZE);
+      const minCz = Math.floor((this.position.z - r) / OBSTACLE_CELL_SIZE);
+      const maxCz = Math.floor((this.position.z + r) / OBSTACLE_CELL_SIZE);
 
-        if (ob.shape === 'box') {
-          const cx = THREE.MathUtils.clamp(dx, -ob.halfWidth, ob.halfWidth);
-          const cz = THREE.MathUtils.clamp(dz, -ob.halfDepth, ob.halfDepth);
-          const ox = dx - cx;
-          const oz = dz - cz;
-          const distSq = ox * ox + oz * oz;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          const cell = this.obstacleGrid.get(obstacleCellKey(cx, cz));
+          if (!cell) continue;
+          for (let i = 0; i < cell.length; i++) {
+            const ob = cell[i];
+            if (ob.lastStamp === stamp) continue;
+            ob.lastStamp = stamp;
 
-          if (distSq < rSq) {
-            if (distSq > 0.00001) {
-              const d = Math.sqrt(distSq);
-              const push = r - d;
-              this.position.x += (ox / d) * push;
-              this.position.z += (oz / d) * push;
+            const dx = this.position.x - ob.x;
+            const dz = this.position.z - ob.z;
+
+            if (ob.shape === 'box') {
+              if (Math.abs(dx) > ob.halfWidth + r || Math.abs(dz) > ob.halfDepth + r) continue;
+              const cxClamp = THREE.MathUtils.clamp(dx, -ob.halfWidth, ob.halfWidth);
+              const czClamp = THREE.MathUtils.clamp(dz, -ob.halfDepth, ob.halfDepth);
+              const ox = dx - cxClamp;
+              const oz = dz - czClamp;
+              const distSq = ox * ox + oz * oz;
+
+              if (distSq < rSq) {
+                if (distSq > 0.00001) {
+                  const d = Math.sqrt(distSq);
+                  const push = r - d;
+                  this.position.x += (ox / d) * push;
+                  this.position.z += (oz / d) * push;
+                } else {
+                  const penX = ob.halfWidth - Math.abs(dx);
+                  const penZ = ob.halfDepth - Math.abs(dz);
+                  if (penX < penZ) {
+                    this.position.x += (dx >= 0 ? 1 : -1) * (penX + r);
+                  } else {
+                    this.position.z += (dz >= 0 ? 1 : -1) * (penZ + r);
+                  }
+                }
+              }
             } else {
-              const penX = ob.halfWidth - Math.abs(dx);
-              const penZ = ob.halfDepth - Math.abs(dz);
-              if (penX < penZ) {
-                this.position.x += (dx >= 0 ? 1 : -1) * (penX + r);
-              } else {
-                this.position.z += (dz >= 0 ? 1 : -1) * (penZ + r);
+              const minR = ob.radius + r;
+              const distSq = dx * dx + dz * dz;
+              if (distSq < minR * minR) {
+                const d = distSq > 0.00001 ? Math.sqrt(distSq) : 0.001;
+                const nx = distSq > 0.00001 ? dx / d : 1;
+                const nz = distSq > 0.00001 ? dz / d : 0;
+                const push = minR - d;
+                this.position.x += nx * push;
+                this.position.z += nz * push;
               }
             }
-          }
-        } else {
-          const minR = ob.radius + r;
-          const distSq = dx * dx + dz * dz;
-          if (distSq < minR * minR) {
-            const d = distSq > 0.00001 ? Math.sqrt(distSq) : 0.001;
-            const nx = distSq > 0.00001 ? dx / d : 1;
-            const nz = distSq > 0.00001 ? dz / d : 0;
-            const push = minR - d;
-            this.position.x += nx * push;
-            this.position.z += nz * push;
           }
         }
       }

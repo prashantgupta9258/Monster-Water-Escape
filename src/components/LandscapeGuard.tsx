@@ -16,7 +16,9 @@ function detectMobileOrTablet(): boolean {
 
 function detectPortrait(): boolean {
   if (typeof window === 'undefined') return false;
-  return window.innerHeight > window.innerWidth;
+  const w = window.visualViewport?.width ?? window.innerWidth;
+  const h = window.visualViewport?.height ?? window.innerHeight;
+  return h > w;
 }
 
 export async function tryLockLandscape(withFullscreen = false): Promise<void> {
@@ -59,14 +61,18 @@ export function useLandscapeEnforcement() {
 
     window.addEventListener('resize', syncOrientation);
     window.addEventListener('orientationchange', syncOrientation);
+    document.addEventListener('fullscreenchange', syncOrientation);
     window.visualViewport?.addEventListener('resize', syncOrientation);
+    window.screen?.orientation?.addEventListener?.('change', syncOrientation);
     const mq = window.matchMedia?.('(orientation: portrait)');
     mq?.addEventListener?.('change', syncOrientation);
 
     return () => {
       window.removeEventListener('resize', syncOrientation);
       window.removeEventListener('orientationchange', syncOrientation);
+      document.removeEventListener('fullscreenchange', syncOrientation);
       window.visualViewport?.removeEventListener('resize', syncOrientation);
+      window.screen?.orientation?.removeEventListener?.('change', syncOrientation);
       mq?.removeEventListener?.('change', syncOrientation);
     };
   }, []);
@@ -100,7 +106,7 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="Rotate device to landscape mode"
-      className="pointer-events-auto fixed inset-0 z-[100] flex flex-col items-center justify-center bg-[#040914] px-6 text-center"
+      className="pointer-events-auto absolute inset-0 z-[100] flex flex-col items-center justify-center bg-[#040914] px-6 text-center"
       style={{
         paddingTop: 'var(--safe-top)',
         paddingBottom: 'var(--safe-bottom)',
@@ -108,7 +114,7 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({
         paddingRight: 'calc(1.5rem + var(--safe-right))',
       }}
     >
-      <div className="w-full max-w-sm rounded-2xl border border-sky-400/30 bg-[#091326] p-7 shadow-[0_24px_60px_rgba(0,0,0,0.9)]">
+      <div className="max-h-[calc(100%-1.5rem)] w-full max-w-sm overflow-y-auto rounded-2xl border border-sky-400/30 bg-[#091326] p-6 shadow-[0_24px_60px_rgba(0,0,0,0.9)] md:p-7">
         <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-sky-400/35 bg-[#102445] text-sky-200 shadow-lg">
           <div className="relative flex items-center justify-center">
             <Smartphone className="h-8 w-8 -rotate-90 transition-transform duration-500" />

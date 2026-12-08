@@ -36,19 +36,20 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
     const el = baseRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
+    const maxRadius = Math.max(28, rect.width * 0.36);
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
 
     let dx = clientX - cx;
     let dy = clientY - cy;
     const dist = Math.hypot(dx, dy);
-    if (dist > MAX_RADIUS) {
-      dx = (dx / dist) * MAX_RADIUS;
-      dy = (dy / dist) * MAX_RADIUS;
+    if (dist > maxRadius) {
+      dx = (dx / dist) * maxRadius;
+      dy = (dy / dist) * maxRadius;
     }
 
     setKnobOffset({ x: dx, y: dy });
-    onMove(dx / MAX_RADIUS, dy / MAX_RADIUS);
+    onMove(dx / maxRadius, dy / maxRadius);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -75,8 +76,8 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20">
-      {/* Bottom-Left Virtual Joystick (positioned clear of the centered bottom HUD dock) */}
+    <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+      {/* Bottom-Left Virtual Joystick (anchored inside exact visible viewport) */}
       <div
         ref={baseRef}
         role="slider"
@@ -87,7 +88,7 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerEnd}
         onPointerCancel={handlePointerEnd}
-        className="pointer-events-auto fixed bottom-6 left-4 flex h-24 w-24 items-center justify-center rounded-full border border-slate-400/25 bg-[#070f1e]/80 shadow-lg transition-colors hover:border-sky-400/45 sm:bottom-6 sm:left-6 sm:h-28 sm:w-28"
+        className="pointer-events-auto absolute bottom-4 left-4 flex h-24 w-24 items-center justify-center rounded-full border border-slate-400/25 bg-[#070f1e]/80 shadow-lg transition-colors hover:border-sky-400/45 md:bottom-6 md:left-6 md:h-28 md:w-28"
         style={{
           touchAction: 'none',
           marginBottom: 'var(--safe-bottom)',
@@ -102,7 +103,7 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
 
         {/* Movable thumbstick knob */}
         <div
-          className={`pointer-events-none h-10 w-10 rounded-full border transition-colors duration-100 sm:h-11 sm:w-11 ${
+          className={`pointer-events-none h-10 w-10 rounded-full border transition-colors duration-100 md:h-11 md:w-11 ${
             isPressed
               ? 'border-sky-300/80 bg-sky-400/40'
               : 'border-slate-300/40 bg-slate-600/55'
@@ -115,7 +116,7 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
 
       {/* Bottom-Right Jump Action Button */}
       <div
-        className="pointer-events-none fixed right-4 bottom-6 flex flex-col items-center gap-2.5 sm:right-6 sm:bottom-8"
+        className="pointer-events-none absolute right-4 bottom-4 flex flex-col items-center gap-2.5 md:right-6 md:bottom-7"
         style={{
           marginBottom: 'var(--safe-bottom)',
           marginRight: 'var(--safe-right)',
@@ -137,10 +138,10 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
             e.stopPropagation();
             onJumpChange(false);
           }}
-          className="pointer-events-auto flex h-18 w-18 flex-col items-center justify-center gap-0.5 rounded-full border border-sky-400/45 bg-[#0b1830]/88 text-sky-100 shadow-lg transition-transform duration-100 active:scale-95 hover:border-sky-300/75 hover:bg-[#102242]/95 sm:h-20 sm:w-20"
+          className="pointer-events-auto flex h-18 w-18 flex-col items-center justify-center gap-0.5 rounded-full border border-sky-400/45 bg-[#0b1830]/88 text-sky-100 shadow-lg transition-transform duration-100 active:scale-95 hover:border-sky-300/75 hover:bg-[#102242]/95 md:h-20 md:w-20"
           style={{ touchAction: 'none' }}
         >
-          <ArrowUp className="h-5 w-5 sm:h-6 sm:w-6" />
+          <ArrowUp className="h-5 w-5 md:h-6 md:w-6" />
           <span className="text-[11px] font-semibold tracking-wide">Jump</span>
         </button>
       </div>

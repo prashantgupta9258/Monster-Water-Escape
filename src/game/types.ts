@@ -110,7 +110,7 @@ export interface RotatingObstacleDef {
 
 export interface CheckpointDef {
   id: string;
-  index: 1 | 2;
+  index: number;
   label: string;
   platformId: string;
   /** World center X, platform top Y, center Z */
@@ -221,7 +221,8 @@ export interface RuntimeLadder {
 }
 
 export interface HudSnapshot {
-  activeCheckpointIndex: 0 | 1 | 2;
+  activeCheckpointIndex: number;
+  totalCheckpoints: number;
   activeCheckpointLabel: string;
   checkpointsReached: number[];
   portalReached: boolean;
