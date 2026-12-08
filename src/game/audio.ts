@@ -40,8 +40,8 @@ export class GameAudio {
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
 
-      // Shared 1.5s white-noise buffer reused across all splash, run, jump, and monster water SFX
-      const nLen = Math.floor(this.ctx.sampleRate * 1.5);
+      // Shared 1.0s white-noise buffer reused across all splash, run, jump, and monster water SFX
+      const nLen = Math.floor(this.ctx.sampleRate * 1.0);
       this.sharedNoiseBuffer = this.ctx.createBuffer(1, nLen, this.ctx.sampleRate);
       const nData = this.sharedNoiseBuffer.getChannelData(0);
       for (let i = 0; i < nLen; i++) {
@@ -93,8 +93,8 @@ export class GameAudio {
     if (!this.ctx || !this.masterGain) return;
     this.ambientStarted = true;
 
-    // Soft eerie wind & Poolrooms water drone
-    const bufferSize = this.ctx.sampleRate * 3;
+    // Soft eerie wind & Poolrooms water drone (compact 1.5s buffer prevents startup audio hitch)
+    const bufferSize = Math.floor(this.ctx.sampleRate * 1.5);
     const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
     const data = noiseBuffer.getChannelData(0);
     let last = 0;

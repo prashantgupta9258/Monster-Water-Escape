@@ -9,22 +9,33 @@ interface VirtualControlsProps {
 
 const MAX_RADIUS = 38;
 
-export const VirtualControls: React.FC<VirtualControlsProps> = ({
+export const VirtualControls: React.FC<VirtualControlsProps> = React.memo(({
   visible,
   onMove,
   onJumpChange,
 }) => {
   const baseRef = useRef<HTMLDivElement | null>(null);
+  const knobRef = useRef<HTMLDivElement | null>(null);
   const activePointerId = useRef<number | null>(null);
-  const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const centerRef = useRef<{ cx: number; cy: number; maxRadius: number }>({
+    cx: 0,
+    cy: 0,
+    maxRadius: MAX_RADIUS,
+  });
   const [isPressed, setIsPressed] = useState(false);
+
+  const setKnobTransform = (x: number, y: number) => {
+    if (knobRef.current) {
+      knobRef.current.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  };
 
   // Reset joystick cleanly whenever controls are hidden
   useEffect(() => {
     if (!visible) {
       activePointerId.current = null;
       setIsPressed(false);
-      setKnobOffset({ x: 0, y: 0 });
+      setKnobTransform(0, 0);
       onMove(0, 0);
       onJumpChange(false);
     }
@@ -33,12 +44,7 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
   if (!visible) return null;
 
   const updateFromClientPos = (clientX: number, clientY: number) => {
-    const el = baseRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const maxRadius = Math.max(28, rect.width * 0.36);
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
+    const { cx, cy, maxRadius } = centerRef.current;
 
     let dx = clientX - cx;
     let dy = clientY - cy;
@@ -48,12 +54,21 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
       dy = (dy / dist) * maxRadius;
     }
 
-    setKnobOffset({ x: dx, y: dy });
+    setKnobTransform(dx, dy);
     onMove(dx / maxRadius, dy / maxRadius);
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    const el = baseRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      centerRef.current = {
+        cx: rect.left + rect.width / 2,
+        cy: rect.top + rect.height / 2,
+        maxRadius: Math.max(28, rect.width * 0.36),
+      };
+    }
     activePointerId.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsPressed(true);
@@ -71,18 +86,17 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
     e.stopPropagation();
     activePointerId.current = null;
     setIsPressed(false);
-    setKnobOffset({ x: 0, y: 0 });
+    setKnobTransform(0, 0);
     onMove(0, 0);
   };
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-      {/* Bottom-Left Virtual Joystick (anchored inside exact visible viewport) */}
+      {/* Bottom-Left Virtual Joystick (zero React re-renders while dragging) */}
       <div
         ref={baseRef}
         role="slider"
         aria-label="Movement joystick"
-        aria-valuetext={`${Math.round((knobOffset.x / MAX_RADIUS) * 100)}, ${Math.round((knobOffset.y / MAX_RADIUS) * 100)}`}
         tabIndex={-1}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -103,14 +117,12 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
 
         {/* Movable thumbstick knob */}
         <div
-          className={`pointer-events-none h-10 w-10 rounded-full border transition-colors duration-100 md:h-11 md:w-11 ${
+          ref={knobRef}
+          className={`pointer-events-none h-10 w-10 rounded-full border will-change-transform transition-colors duration-100 md:h-11 md:w-11 ${
             isPressed
               ? 'border-sky-300/80 bg-sky-400/40'
               : 'border-slate-300/40 bg-slate-600/55'
           }`}
-          style={{
-            transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
-          }}
         />
       </div>
 
@@ -147,4 +159,4 @@ export const VirtualControls: React.FC<VirtualControlsProps> = ({
       </div>
     </div>
   );
-};
+});

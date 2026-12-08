@@ -48,10 +48,13 @@ export interface MonsterSpawnOptions {
   lowPowerGpu?: boolean;
 }
 
-// Reusable scratch vectors (zero per-frame GC allocations)
+// Reusable scratch vectors & static avoidance offsets (zero per-frame GC allocations)
 const _toTarget = new THREE.Vector3();
 const _steerDir = new THREE.Vector3();
 const _prevPos = new THREE.Vector3();
+const AVOID_OFFSETS_POS = [0.45, -0.45, 0.92, -0.92, 1.42, -1.42, 1.95, -1.95, Math.PI] as const;
+const AVOID_OFFSETS_NEG = [-0.45, 0.45, -0.92, 0.92, -1.42, 1.42, -1.95, 1.95, Math.PI] as const;
+const MONSTER_FOG_CULL_DIST_SQ = 138 * 138;
 
 const MONSTER_RADIUS = 1.25;
 const MONSTER_SPEED_MULTIPLIER = 4.0;
@@ -1230,7 +1233,18 @@ export class WaterMonster {
 
     this.rig.root.position.set(this.position.x, WATER_CONFIG.surfaceY, this.position.z);
     this.rig.root.rotation.y = this.yaw;
-    this.animateRig(dt, elapsed);
+
+    // Thick evening fog reaches >97% opacity past 138m; hide far monsters to save ~24 draw calls each
+    const dFogX = playerPos.x - this.position.x;
+    const dFogZ = playerPos.z - this.position.z;
+    const isVisibleInFog =
+      !activeGameplay ||
+      this.state === MonsterState.ATTACK ||
+      dFogX * dFogX + dFogZ * dFogZ <= MONSTER_FOG_CULL_DIST_SQ;
+    this.rig.root.visible = isVisibleInFog;
+    if (isVisibleInFog) {
+      this.animateRig(dt, elapsed);
+    }
   }
 
   private enterAttackState(playerPos: THREE.Vector3): void {
@@ -1363,18 +1377,7 @@ export class WaterMonster {
     const probeRadius = MONSTER_RADIUS * 0.94;
 
     if (this.isCorridorBlocked(baseAngle, probeDist, probeRadius)) {
-      const s = this.avoidSign;
-      const offsets = [
-        s * 0.45,
-        -s * 0.45,
-        s * 0.92,
-        -s * 0.92,
-        s * 1.42,
-        -s * 1.42,
-        s * 1.95,
-        -s * 1.95,
-        Math.PI,
-      ];
+      const offsets = this.avoidSign === 1 ? AVOID_OFFSETS_POS : AVOID_OFFSETS_NEG;
       for (let i = 0; i < offsets.length; i++) {
         const cand = baseAngle + offsets[i];
         if (!this.isCorridorBlocked(cand, probeDist, probeRadius)) {

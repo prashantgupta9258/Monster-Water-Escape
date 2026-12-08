@@ -1426,11 +1426,24 @@ export function buildHorrorObbyWorld(
   scene.add(mistParticles);
   disposables.push(mistGeo, mistMat);
 
+  // Pre-filter moving platforms so per-frame update iterates only ~16 slabs instead of ~796
+  const movingPlatformsList: RuntimePlatform[] = [];
+  for (let i = 0; i < platforms.length; i++) {
+    if (platforms[i].def.moving) {
+      movingPlatformsList.push(platforms[i]);
+    }
+  }
+
   // Keep directional shadow frustum centered near the player across the huge 8X arena
+  let lastShadowSnapX = Number.NaN;
+  let lastShadowSnapZ = Number.NaN;
   const updateShadowFocus = (x: number, z: number) => {
     if (!eveningSun.castShadow) return;
     const snapX = Math.round(x / 4) * 4;
     const snapZ = Math.round(z / 4) * 4;
+    if (snapX === lastShadowSnapX && snapZ === lastShadowSnapZ) return;
+    lastShadowSnapX = snapX;
+    lastShadowSnapZ = snapZ;
     eveningSun.target.position.set(snapX, 12, snapZ);
     eveningSun.position.set(snapX + sunOffset.x, sunOffset.y, snapZ + sunOffset.z);
   };
@@ -1440,10 +1453,9 @@ export function buildHorrorObbyWorld(
     waterUniforms.uTime.value = elapsed;
 
     // 1. Animate moving platforms & record frame deltas
-    for (let i = 0; i < platforms.length; i++) {
-      const p = platforms[i];
-      const m = p.def.moving;
-      if (!m) continue;
+    for (let i = 0; i < movingPlatformsList.length; i++) {
+      const p = movingPlatformsList[i];
+      const m = p.def.moving!;
 
       const prevX = p.currentPos.x;
       const prevY = p.currentPos.y;

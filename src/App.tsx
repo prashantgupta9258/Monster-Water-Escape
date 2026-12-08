@@ -513,11 +513,11 @@ export default function App() {
           </div>
         </div>
       )}
-      <OfflineIndicator />
       <LandscapeGuard
         blocked={isPortraitBlocked}
         onRequestLock={requestLandscapeLock}
       />
+      <OfflineIndicator />
     </div>
   );
 }

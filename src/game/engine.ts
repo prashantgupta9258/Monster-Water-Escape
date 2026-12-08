@@ -7,7 +7,7 @@ import {
   START_SPAWN,
   WATER_CONFIG,
 } from './mapData';
-import { WaterMonster } from './monster';
+import { MonsterUpdateContext, WaterMonster } from './monster';
 import { createPlayerRig, PlayerRig } from './playerModel';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
@@ -102,6 +102,7 @@ export class MonsterWaterEscapeEngine {
   private currentPixelRatio = 1;
   private fpsFrameCount = 0;
   private fpsSampleAccum = 0;
+  private lowFpsStreak = 0;
   private perfTier = 0;
   private frameCounter = 0;
 
@@ -150,6 +151,7 @@ export class MonsterWaterEscapeEngine {
   private activeSpawnYaw = START_SPAWN.yaw;
   private activeSpawnPlatformId = 'start_platform';
   private checkpointsReached = new Set<number>();
+  private sortedCheckpoints: number[] = [];
   private portalReached = false;
   private runTimeSeconds = 0;
   private catchesCount = 0;
@@ -180,6 +182,24 @@ export class MonsterWaterEscapeEngine {
   private lastTimestamp = 0;
   private elapsed = 0;
   private hudEmitAccum = 0;
+  private lastHudKey = '';
+
+  // Pre-allocated per-frame scratch objects (zero GC allocations during gameplay!)
+  private readonly monsterUpdateCtx: MonsterUpdateContext = {
+    dt: 0,
+    elapsed: 0,
+    activeGameplay: false,
+    playerPos: this.playerPos,
+    playerInWater: false,
+    playerInSafeZone: true,
+  };
+  private readonly playerAnimOpts = {
+    verticalVel: 0,
+    justLanded: false,
+    caught: false,
+  };
+  private frameLandedPlatform: RuntimePlatform | null = null;
+  private frameBestLandY = -Infinity;
 
   // Bound event listeners for clean teardown
   private resizeObserver: ResizeObserver | null = null;
@@ -307,34 +327,18 @@ export class MonsterWaterEscapeEngine {
             if (this.elapsed - this.lastChaseBannerTime > 2.0) {
               this.lastChaseBannerTime = this.elapsed;
               this.audio.playMonsterChaseWarning();
-              this.showBanner(
-                'Monsters Heard Your Splash — Climb onto a Safe Stone!',
-                'danger',
-                3.4,
-              );
             }
           },
           onSafeCooldownStarted: () => {
             if (this.screen !== 'playing') return;
             if (this.elapsed - this.lastCooldownBannerTime > 2.0) {
               this.lastCooldownBannerTime = this.elapsed;
-              this.showBanner(
-                'Safe on Stone — Monsters cooling down for 5 seconds',
-                'info',
-                2.6,
-              );
+              this.emitHud(true);
             }
           },
           onCooldownFinished: () => {
             if (this.screen !== 'playing') return;
-            const anyStillHunting = this.monsters.some(
-              (m) =>
-                m.getState() === MonsterState.CHASE ||
-                m.getState() === MonsterState.SAFE_COOLDOWN,
-            );
-            if (!anyStillHunting) {
-              this.showBanner('Monsters returned to prowling the water', 'info', 2.2);
-            }
+            this.emitHud(true);
           },
           onPlayerCaught: () => {
             if (this.playerCaught || this.screen !== 'playing') return;
@@ -674,6 +678,7 @@ export class MonsterWaterEscapeEngine {
     this.activeSpawnYaw = START_SPAWN.yaw;
     this.activeSpawnPlatformId = 'start_platform';
     this.checkpointsReached.clear();
+    this.sortedCheckpoints = [];
     this.portalReached = false;
     this.runTimeSeconds = 0;
     this.catchesCount = 0;
@@ -914,39 +919,50 @@ export class MonsterWaterEscapeEngine {
     this.fpsFrameCount += 1;
     this.fpsSampleAccum += rawDt;
 
-    if (this.fpsSampleAccum >= 1.2) {
+    if (this.fpsSampleAccum >= 1.5) {
       const avgFps = this.fpsFrameCount / this.fpsSampleAccum;
       this.fpsFrameCount = 0;
       this.fpsSampleAccum = 0;
 
       if (this.lowPowerGpu) {
-        // Mobile / tablet: dynamically trim fill-rate down to 0.72 DPR to stay locked at 60 FPS
-        if (avgFps < 54 && this.currentPixelRatio > 0.72) {
-          this.perfTier = 2;
-          this.currentPixelRatio = Math.max(
-            0.72,
-            Math.round((this.currentPixelRatio - 0.1) * 100) / 100,
-          );
-          this.renderer.setPixelRatio(this.currentPixelRatio);
+        // Require 2 consecutive low windows so a brief OS hiccup never stalls WebGL with a framebuffer resize
+        if (avgFps < 52 && this.currentPixelRatio > 0.72) {
+          this.lowFpsStreak += 1;
+          if (this.lowFpsStreak >= 2) {
+            this.lowFpsStreak = 0;
+            this.perfTier = 2;
+            this.currentPixelRatio = Math.max(
+              0.72,
+              Math.round((this.currentPixelRatio - 0.1) * 100) / 100,
+            );
+            this.renderer.setPixelRatio(this.currentPixelRatio);
+          }
+        } else {
+          this.lowFpsStreak = 0;
         }
-      } else if (avgFps < 85) {
-        // Desktop: protect 120 FPS headroom by dropping shadow pass or trimming excess DPR
-        if (this.renderer.shadowMap.enabled && this.perfTier < 1 && avgFps < 72) {
-          this.perfTier = 1;
-          this.renderer.shadowMap.enabled = false;
-          this.renderer.shadowMap.needsUpdate = true;
-        } else if (this.currentPixelRatio > 1.0) {
-          this.perfTier = 2;
-          this.currentPixelRatio = Math.max(
-            1.0,
-            Math.round((this.currentPixelRatio - 0.15) * 100) / 100,
-          );
-          this.renderer.setPixelRatio(this.currentPixelRatio);
-        } else if (avgFps < 55 && this.currentPixelRatio > 0.85) {
-          this.perfTier = 3;
-          this.currentPixelRatio = 0.85;
-          this.renderer.setPixelRatio(this.currentPixelRatio);
+      } else if (avgFps < 82) {
+        this.lowFpsStreak += 1;
+        if (this.lowFpsStreak >= 2) {
+          this.lowFpsStreak = 0;
+          if (this.renderer.shadowMap.enabled && this.perfTier < 1 && avgFps < 72) {
+            this.perfTier = 1;
+            this.renderer.shadowMap.enabled = false;
+            this.renderer.shadowMap.needsUpdate = true;
+          } else if (this.currentPixelRatio > 1.0) {
+            this.perfTier = 2;
+            this.currentPixelRatio = Math.max(
+              1.0,
+              Math.round((this.currentPixelRatio - 0.15) * 100) / 100,
+            );
+            this.renderer.setPixelRatio(this.currentPixelRatio);
+          } else if (avgFps < 55 && this.currentPixelRatio > 0.85) {
+            this.perfTier = 3;
+            this.currentPixelRatio = 0.85;
+            this.renderer.setPixelRatio(this.currentPixelRatio);
+          }
         }
+      } else {
+        this.lowFpsStreak = 0;
       }
     }
   }
@@ -962,9 +978,6 @@ export class MonsterWaterEscapeEngine {
       this.frameId = requestAnimationFrame((ts) => this.tick(ts));
       return;
     }
-
-    // Guarantees canvas buffer & projection ALWAYS match the complete visible tablet/mobile/desktop screen
-    this.applyViewportSize(false);
 
     if (this.screen !== 'paused') {
       this.elapsed += dt;
@@ -986,26 +999,25 @@ export class MonsterWaterEscapeEngine {
         this.bannerTimer -= dt;
         if (this.bannerTimer <= 0) {
           this.bannerMessage = null;
-          this.emitHud();
+          this.emitHud(true);
         }
       }
     }
+
+    const mCtx = this.monsterUpdateCtx;
+    mCtx.dt = dt;
+    mCtx.elapsed = this.elapsed;
 
     if (this.screen === 'title') {
       this.updateTitleCamera(this.elapsed, dt);
       this.world.updateShadowFocus(8, 108);
       this.playerRig.setFirstPersonMode(false);
       this.playerRig.updateAnimation(dt, 0, true, false, 1);
-      // All 3 monsters roam peacefully in white water on title screen
+      mCtx.activeGameplay = false;
+      mCtx.playerInWater = false;
+      mCtx.playerInSafeZone = true;
       for (let i = 0; i < this.monsters.length; i++) {
-        this.monsters[i].update({
-          dt,
-          elapsed: this.elapsed,
-          activeGameplay: false,
-          playerPos: this.playerPos,
-          playerInWater: false,
-          playerInSafeZone: true,
-        });
+        this.monsters[i].update(mCtx);
       }
       for (let i = 0; i < this.monsters.length; i++) {
         this.monsters[i].separateFromPeers(this.monsters);
@@ -1015,29 +1027,22 @@ export class MonsterWaterEscapeEngine {
         this.runTimeSeconds += dt;
         this.stepPlayerPhysics(dt);
         this.checkTriggers(dt);
-      } else {
-        this.playerRig.setFirstPersonMode(this.cameraMode === 'firstperson');
-        this.playerRig.updateAnimation(dt, 0, false, this.inWater, 1, false, 0, {
-          verticalVel: 0,
-          justLanded: false,
-          caught: true,
-        });
+      } else if (this.cameraMode !== 'firstperson') {
+        this.playerRig.setFirstPersonMode(false);
+        this.playerAnimOpts.verticalVel = 0;
+        this.playerAnimOpts.justLanded = false;
+        this.playerAnimOpts.caught = true;
+        this.playerRig.updateAnimation(dt, 0, false, this.inWater, 1, false, 0, this.playerAnimOpts);
       }
       // Re-check screen in case checkTriggers transitioned into 'victory'
       if (this.screen === 'playing') {
-        const playerSafe = this.isPlayerInSafeZone();
-        const playerInWaterZone =
+        mCtx.activeGameplay = true;
+        mCtx.playerInSafeZone = this.isPlayerInSafeZone();
+        mCtx.playerInWater =
           this.inWater ||
           (this.jumpedFromWater && this.playerPos.y <= WATER_CONFIG.surfaceY + 2.4);
         for (let i = 0; i < this.monsters.length; i++) {
-          this.monsters[i].update({
-            dt,
-            elapsed: this.elapsed,
-            activeGameplay: true,
-            playerPos: this.playerPos,
-            playerInWater: playerInWaterZone,
-            playerInSafeZone: playerSafe,
-          });
+          this.monsters[i].update(mCtx);
         }
         for (let i = 0; i < this.monsters.length; i++) {
           this.monsters[i].separateFromPeers(this.monsters);
@@ -1050,29 +1055,24 @@ export class MonsterWaterEscapeEngine {
     } else if (this.screen === 'victory') {
       this.playerRig.setFirstPersonMode(false);
       this.playerRig.updateAnimation(dt, 0, true, false, 1);
-      // All 3 monsters peacefully wander in water below
+      mCtx.activeGameplay = false;
+      mCtx.playerInWater = false;
+      mCtx.playerInSafeZone = true;
       for (let i = 0; i < this.monsters.length; i++) {
-        this.monsters[i].update({
-          dt,
-          elapsed: this.elapsed,
-          activeGameplay: false,
-          playerPos: this.playerPos,
-          playerInWater: false,
-          playerInSafeZone: true,
-        });
+        this.monsters[i].update(mCtx);
       }
       this.updateVictoryCamera(this.elapsed);
     }
 
-    // Periodic lightweight HUD sync (elevation, timer, cooldown)
+    // Periodic lightweight HUD sync (throttled to 0.5s + dirty-checked to avoid React stutter)
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.25 && this.screen === 'playing') {
+    if (this.hudEmitAccum >= 0.5 && this.screen === 'playing') {
       this.hudEmitAccum = 0;
-      this.emitHud();
+      this.emitHud(false);
     }
 
     this.frameCounter += 1;
-    if (this.renderer.shadowMap.enabled && (this.frameCounter & 1) === 0) {
+    if (this.renderer.shadowMap.enabled && this.frameCounter % 3 === 0) {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
@@ -1230,8 +1230,7 @@ export class MonsterWaterEscapeEngine {
         this.inWater = false;
         this.squashY = 0.86;
         this.audio.playLand(0.9);
-        this.showBanner('Back on the stone platform', 'info', 1.8);
-        this.emitHud();
+        this.emitHud(true);
       } else if (this.playerPos.y <= WATER_CONFIG.surfaceY - 0.5 && climbDir < 0) {
         // Climbed back down into water
         this.activeLadder = null;
@@ -1329,143 +1328,9 @@ export class MonsterWaterEscapeEngine {
     this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -maxBoundZ, maxBoundZ);
 
     // 6. Platform solid collision (side wall push-out + top landing + underside ceiling block)
-    // Uses spatial hash grid for static platforms + direct check for moving platforms (~14 checks vs ~796)
-    let landedPlatform: RuntimePlatform | null = null;
-    let bestLandY = -Infinity;
-
-    const testPlatform = (plat: RuntimePlatform): void => {
-      const reachX =
-        plat.def.shape === 'box'
-          ? plat.halfWidth + PLAYER_RADIUS + 0.6
-          : plat.radius + PLAYER_RADIUS + 0.6;
-      const reachZ =
-        plat.def.shape === 'box'
-          ? plat.halfDepth + PLAYER_RADIUS + 0.6
-          : plat.radius + PLAYER_RADIUS + 0.6;
-      if (
-        Math.abs(this.playerPos.x - plat.currentPos.x) > reachX ||
-        Math.abs(this.playerPos.z - plat.currentPos.z) > reachZ
-      ) {
-        return;
-      }
-
-      const topY = plat.currentPos.y;
-      const bottomY = topY - plat.thickness;
-
-      // Check top surface landing (swept vertical test prevents tunneling!)
-      const onFootprint = pointOnPlatformXZ(
-        this.playerPos.x,
-        this.playerPos.z,
-        plat,
-        PLAYER_RADIUS * 0.72,
-      );
-
-      if (onFootprint) {
-        const wasAbove = prevY >= topY - 0.24;
-        const nowTouching = this.playerPos.y <= topY + 0.08;
-        if (wasAbove && nowTouching && this.playerVel.y <= 0.6) {
-          if (topY > bestLandY) {
-            bestLandY = topY;
-            landedPlatform = plat;
-          }
-          return;
-        }
-
-        // Underside ceiling hit if jumping up beneath a higher platform
-        const headPrev = prevY + PLAYER_HEIGHT;
-        const headNow = this.playerPos.y + PLAYER_HEIGHT;
-        if (headPrev <= bottomY + 0.15 && headNow >= bottomY && this.playerVel.y > 0) {
-          this.playerPos.y = bottomY - PLAYER_HEIGHT;
-          this.playerVel.y = 0;
-          return;
-        }
-      }
-
-      // Horizontal side collision + Low-Ledge Mantle strictly for low water-adjacent platforms
-      if (this.playerPos.y + PLAYER_HEIGHT > bottomY + 0.08 && this.playerPos.y < topY - 0.16) {
-        const dx = this.playerPos.x - plat.currentPos.x;
-        const dz = this.playerPos.z - plat.currentPos.z;
-        const canMantle =
-          !this.grounded &&
-          topY <= 1.45 &&
-          this.playerVel.y > -2.0 &&
-          topY - this.playerPos.y <= 1.15 &&
-          _moveDir.lengthSq() > 0.04;
-
-        if (plat.def.shape === 'box') {
-          const clampX = THREE.MathUtils.clamp(dx, -plat.halfWidth, plat.halfWidth);
-          const clampZ = THREE.MathUtils.clamp(dz, -plat.halfDepth, plat.halfDepth);
-          const offX = dx - clampX;
-          const offZ = dz - clampZ;
-          const distSq = offX * offX + offZ * offZ;
-
-          if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
-            const pushInward = -(_moveDir.x * offX + _moveDir.z * offZ);
-            if (canMantle && pushInward > 0.01) {
-              const dist = Math.sqrt(Math.max(0.0001, distSq));
-              this.playerPos.x -= (offX / dist) * 0.42;
-              this.playerPos.z -= (offZ / dist) * 0.42;
-              bestLandY = Math.max(bestLandY, topY);
-              landedPlatform = plat;
-              this.audio.playJump();
-              return;
-            }
-
-            if (distSq > 0.0001) {
-              const dist = Math.sqrt(distSq);
-              const nx = offX / dist;
-              const nz = offZ / dist;
-              const push = PLAYER_RADIUS - dist;
-              this.playerPos.x += nx * push;
-              this.playerPos.z += nz * push;
-              const vn = this.playerVel.x * nx + this.playerVel.z * nz;
-              if (vn < 0) {
-                this.playerVel.x -= vn * nx;
-                this.playerVel.z -= vn * nz;
-              }
-            } else {
-              const penX = plat.halfWidth - Math.abs(dx);
-              const penZ = plat.halfDepth - Math.abs(dz);
-              if (penX < penZ) {
-                const s = dx >= 0 ? 1 : -1;
-                this.playerPos.x += s * (penX + PLAYER_RADIUS);
-                if (this.playerVel.x * s < 0) this.playerVel.x = 0;
-              } else {
-                const s = dz >= 0 ? 1 : -1;
-                this.playerPos.z += s * (penZ + PLAYER_RADIUS);
-                if (this.playerVel.z * s < 0) this.playerVel.z = 0;
-              }
-            }
-          }
-        } else {
-          const minDist = plat.radius + PLAYER_RADIUS;
-          const distSq = dx * dx + dz * dz;
-          if (distSq < minDist * minDist && distSq > 0.0001) {
-            const dist = Math.sqrt(distSq);
-            const nx = dx / dist;
-            const nz = dz / dist;
-            const pushInward = -(_moveDir.x * nx + _moveDir.z * nz);
-            if (canMantle && pushInward > 0.02) {
-              this.playerPos.x -= nx * 0.45;
-              this.playerPos.z -= nz * 0.45;
-              bestLandY = Math.max(bestLandY, topY);
-              landedPlatform = plat;
-              this.audio.playJump();
-              return;
-            }
-
-            const push = minDist - dist;
-            this.playerPos.x += nx * push;
-            this.playerPos.z += nz * push;
-            const vn = this.playerVel.x * nx + this.playerVel.z * nz;
-            if (vn < 0) {
-              this.playerVel.x -= vn * nx;
-              this.playerVel.z -= vn * nz;
-            }
-          }
-        }
-      }
-    };
+    // Uses spatial hash grid for static platforms + direct check for moving platforms (zero closure GC!)
+    this.frameLandedPlatform = null;
+    this.frameBestLandY = -Infinity;
 
     const CELL = 16;
     const queryPad = PLAYER_RADIUS + 0.7;
@@ -1483,14 +1348,17 @@ export class MonsterWaterEscapeEngine {
           const idx = bucket[i];
           if (this.staticPlatformStamps[idx] === stamp) continue;
           this.staticPlatformStamps[idx] = stamp;
-          testPlatform(this.staticPlatforms[idx]);
+          this.testPlatformCollision(this.staticPlatforms[idx], prevY);
         }
       }
     }
 
     for (let i = 0; i < this.movingPlatforms.length; i++) {
-      testPlatform(this.movingPlatforms[i]);
+      this.testPlatformCollision(this.movingPlatforms[i], prevY);
     }
+
+    const landedPlatform = this.frameLandedPlatform;
+    const bestLandY = this.frameBestLandY;
 
     // 6B. Multi-pass solid wall, ruin, pillar, obelisk, tree, brazier & rock-crag collision solver
     // Guarantees the player can NEVER walk, jump, or swim through any solid wall or structure!
@@ -1608,16 +1476,12 @@ export class MonsterWaterEscapeEngine {
         const fallImpact = THREE.MathUtils.clamp(Math.abs(this.playerVel.y) / 11, 0.65, 1.45);
         this.audio.playWaterFallIn(fallImpact);
         this.shakeIntensity = Math.min(0.3, this.shakeIntensity + 0.14);
-        this.showBanner(
-          "Don't splash or move in the water — Climb onto a Safe Block!",
-          'water',
-          3.4,
-        );
         _splashPos.copy(this.playerPos);
         this.hooks.onWaterSplash?.(
           _splashPos,
           Math.min(1, Math.abs(this.playerVel.y) / 14),
         );
+        this.emitHud(true);
       }
       if (this.playerPos.y < WATER_CONFIG.surfaceY - 0.85) {
         this.playerPos.y = WATER_CONFIG.surfaceY - 0.85;
@@ -1682,24 +1546,156 @@ export class MonsterWaterEscapeEngine {
       this.footstepAccum = 0.22;
     }
 
-    // Sync 3D player rig transform & limb animations
+    // Sync 3D player rig transform (skip hidden bone animation in First-Person mode to save CPU/GC)
     this.playerRig.root.position.copy(this.playerPos);
     this.playerRig.root.rotation.y = this.playerYaw;
-    this.playerRig.setFirstPersonMode(this.cameraMode === 'firstperson');
-    this.playerRig.updateAnimation(
-      dt,
-      horizSpeed,
-      this.grounded,
-      this.inWater,
-      this.squashY,
-      false,
-      0,
-      {
-        verticalVel: this.playerVel.y,
-        justLanded,
-        caught: false,
-      },
+    if (this.cameraMode !== 'firstperson') {
+      this.playerRig.setFirstPersonMode(false);
+      this.playerAnimOpts.verticalVel = this.playerVel.y;
+      this.playerAnimOpts.justLanded = justLanded;
+      this.playerAnimOpts.caught = false;
+      this.playerRig.updateAnimation(
+        dt,
+        horizSpeed,
+        this.grounded,
+        this.inWater,
+        this.squashY,
+        false,
+        0,
+        this.playerAnimOpts,
+      );
+    }
+  }
+
+  private testPlatformCollision(plat: RuntimePlatform, prevY: number): void {
+    const reachX =
+      plat.def.shape === 'box'
+        ? plat.halfWidth + PLAYER_RADIUS + 0.6
+        : plat.radius + PLAYER_RADIUS + 0.6;
+    const reachZ =
+      plat.def.shape === 'box'
+        ? plat.halfDepth + PLAYER_RADIUS + 0.6
+        : plat.radius + PLAYER_RADIUS + 0.6;
+    if (
+      Math.abs(this.playerPos.x - plat.currentPos.x) > reachX ||
+      Math.abs(this.playerPos.z - plat.currentPos.z) > reachZ
+    ) {
+      return;
+    }
+
+    const topY = plat.currentPos.y;
+    const bottomY = topY - plat.thickness;
+
+    const onFootprint = pointOnPlatformXZ(
+      this.playerPos.x,
+      this.playerPos.z,
+      plat,
+      PLAYER_RADIUS * 0.72,
     );
+
+    if (onFootprint) {
+      const wasAbove = prevY >= topY - 0.24;
+      const nowTouching = this.playerPos.y <= topY + 0.08;
+      if (wasAbove && nowTouching && this.playerVel.y <= 0.6) {
+        if (topY > this.frameBestLandY) {
+          this.frameBestLandY = topY;
+          this.frameLandedPlatform = plat;
+        }
+        return;
+      }
+
+      const headPrev = prevY + PLAYER_HEIGHT;
+      const headNow = this.playerPos.y + PLAYER_HEIGHT;
+      if (headPrev <= bottomY + 0.15 && headNow >= bottomY && this.playerVel.y > 0) {
+        this.playerPos.y = bottomY - PLAYER_HEIGHT;
+        this.playerVel.y = 0;
+        return;
+      }
+    }
+
+    if (this.playerPos.y + PLAYER_HEIGHT > bottomY + 0.08 && this.playerPos.y < topY - 0.16) {
+      const dx = this.playerPos.x - plat.currentPos.x;
+      const dz = this.playerPos.z - plat.currentPos.z;
+      const canMantle =
+        !this.grounded &&
+        topY <= 1.45 &&
+        this.playerVel.y > -2.0 &&
+        topY - this.playerPos.y <= 1.15 &&
+        _moveDir.lengthSq() > 0.04;
+
+      if (plat.def.shape === 'box') {
+        const clampX = THREE.MathUtils.clamp(dx, -plat.halfWidth, plat.halfWidth);
+        const clampZ = THREE.MathUtils.clamp(dz, -plat.halfDepth, plat.halfDepth);
+        const offX = dx - clampX;
+        const offZ = dz - clampZ;
+        const distSq = offX * offX + offZ * offZ;
+
+        if (distSq < PLAYER_RADIUS * PLAYER_RADIUS) {
+          const pushInward = -(_moveDir.x * offX + _moveDir.z * offZ);
+          if (canMantle && pushInward > 0.01) {
+            const dist = Math.sqrt(Math.max(0.0001, distSq));
+            this.playerPos.x -= (offX / dist) * 0.42;
+            this.playerPos.z -= (offZ / dist) * 0.42;
+            this.frameBestLandY = Math.max(this.frameBestLandY, topY);
+            this.frameLandedPlatform = plat;
+            this.audio.playJump();
+            return;
+          }
+
+          if (distSq > 0.0001) {
+            const dist = Math.sqrt(distSq);
+            const nx = offX / dist;
+            const nz = offZ / dist;
+            const push = PLAYER_RADIUS - dist;
+            this.playerPos.x += nx * push;
+            this.playerPos.z += nz * push;
+            const vn = this.playerVel.x * nx + this.playerVel.z * nz;
+            if (vn < 0) {
+              this.playerVel.x -= vn * nx;
+              this.playerVel.z -= vn * nz;
+            }
+          } else {
+            const penX = plat.halfWidth - Math.abs(dx);
+            const penZ = plat.halfDepth - Math.abs(dz);
+            if (penX < penZ) {
+              const s = dx >= 0 ? 1 : -1;
+              this.playerPos.x += s * (penX + PLAYER_RADIUS);
+              if (this.playerVel.x * s < 0) this.playerVel.x = 0;
+            } else {
+              const s = dz >= 0 ? 1 : -1;
+              this.playerPos.z += s * (penZ + PLAYER_RADIUS);
+              if (this.playerVel.z * s < 0) this.playerVel.z = 0;
+            }
+          }
+        }
+      } else {
+        const minDist = plat.radius + PLAYER_RADIUS;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist && distSq > 0.0001) {
+          const dist = Math.sqrt(distSq);
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const pushInward = -(_moveDir.x * nx + _moveDir.z * nz);
+          if (canMantle && pushInward > 0.02) {
+            this.playerPos.x -= nx * 0.45;
+            this.playerPos.z -= nz * 0.45;
+            this.frameBestLandY = Math.max(this.frameBestLandY, topY);
+            this.frameLandedPlatform = plat;
+            this.audio.playJump();
+            return;
+          }
+
+          const push = minDist - dist;
+          this.playerPos.x += nx * push;
+          this.playerPos.z += nz * push;
+          const vn = this.playerVel.x * nx + this.playerVel.z * nz;
+          if (vn < 0) {
+            this.playerVel.x -= vn * nx;
+            this.playerVel.z -= vn * nz;
+          }
+        }
+      }
+    }
   }
 
   private resolveSolidColliders(): void {
@@ -1723,6 +1719,7 @@ export class MonsterWaterEscapeEngine {
         if (c.shape === 'box') {
           const hw = c.halfWidth ?? 0.5;
           const hd = c.halfDepth ?? 0.5;
+          if (Math.abs(dx) > hw + r || Math.abs(dz) > hd + r) continue;
           const clampX = THREE.MathUtils.clamp(dx, -hw, hw);
           const clampZ = THREE.MathUtils.clamp(dz, -hd, hd);
           const offX = dx - clampX;
@@ -1799,6 +1796,7 @@ export class MonsterWaterEscapeEngine {
         cp.crystalMat.emissiveIntensity = 3.6;
 
         this.checkpointsReached.add(cp.def.index);
+        this.sortedCheckpoints = Array.from(this.checkpointsReached).sort((a, b) => a - b);
         if (cp.def.index > this.activeCheckpointIndex) {
           this.activeCheckpointIndex = cp.def.index;
           this.activeSpawnPos.set(...cp.def.spawnPoint);
@@ -1808,8 +1806,7 @@ export class MonsterWaterEscapeEngine {
 
         this.audio.playCheckpoint();
         this.hooks.onCheckpointReached?.(cp.def);
-        this.showBanner(`${cp.def.label} Activated`, 'checkpoint', 3.0);
-        this.emitHud();
+        this.emitHud(true);
       }
     }
 
@@ -1990,28 +1987,37 @@ export class MonsterWaterEscapeEngine {
     return { state, cooldownRemaining: maxCooldown };
   }
 
-  private emitHud(): void {
+  private emitHud(force = true): void {
+    const monsterStatus = this.getAggregateMonsterStatus();
+    const elevation = Math.round(Math.max(0, this.playerPos.y) * 10) / 10;
+    const cooldown = Math.ceil(monsterStatus.cooldownRemaining * 10) / 10;
+    const runSecsWhole = Math.floor(this.runTimeSeconds);
+    const hudKey = `${this.activeCheckpointIndex}|${this.sortedCheckpoints.length}|${this.inWater ? 1 : 0}|${monsterStatus.state}|${cooldown}|${elevation}|${runSecsWhole}|${this.bannerMessage ?? ''}|${this.playerCaught ? 1 : 0}|${this.portalReached ? 1 : 0}`;
+    if (!force && hudKey === this.lastHudKey) {
+      return;
+    }
+    this.lastHudKey = hudKey;
+
     const label =
       this.activeCheckpointIndex === 0
         ? 'Start'
         : `Checkpoint ${this.activeCheckpointIndex}`;
-    const monsterStatus = this.getAggregateMonsterStatus();
 
     this.onHudUpdate({
       activeCheckpointIndex: this.activeCheckpointIndex,
       totalCheckpoints: CHECKPOINTS.length,
       activeCheckpointLabel: label,
-      checkpointsReached: Array.from(this.checkpointsReached).sort(),
+      checkpointsReached: this.sortedCheckpoints,
       portalReached: this.portalReached,
       inWater: this.inWater,
       inSafeZone: this.isPlayerInSafeZone(),
       climbing: this.activeLadder !== null,
       cameraMode: this.cameraMode,
-      elevation: Math.round(Math.max(0, this.playerPos.y) * 10) / 10,
+      elevation,
       bannerMessage: this.bannerMessage,
       bannerTone: this.bannerTone,
       monsterState: monsterStatus.state,
-      safeCooldownRemaining: Math.ceil(monsterStatus.cooldownRemaining * 10) / 10,
+      safeCooldownRemaining: cooldown,
       playerCaught: this.playerCaught,
       runTimeSeconds: Math.round(this.runTimeSeconds * 10) / 10,
       catchesCount: this.catchesCount,
