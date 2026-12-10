@@ -2,7 +2,9 @@ import React from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Clock,
   Gamepad2,
+  Heart,
   Pause,
   RotateCcw,
   Volume2,
@@ -22,8 +24,8 @@ interface GameHudProps {
   onPause: () => void;
 }
 
-function formatRunTime(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.ceil(seconds));
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, '0')}`;
@@ -61,14 +63,46 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           marginLeft: 'var(--safe-left)',
         }}
       >
-        <div className="flex items-center gap-2 text-xs font-medium text-slate-100 md:gap-2.5 md:text-sm">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-100 md:gap-x-2.5 md:text-sm">
           <span className="truncate font-display text-xs tracking-wide text-amber-50 md:text-sm lg:text-base">
             Monster Water Escape
           </span>
-          <span aria-hidden="true" className="text-slate-400">·</span>
-          <span className="font-mono-tabular text-[11px] text-amber-200/90 md:text-xs">
-            {formatRunTime(hud.runTimeSeconds)}
-          </span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          {/* 3 Lives Indicator */}
+          <div
+            className="flex items-center gap-1"
+            aria-label={`Lives remaining: ${hud.lives} of ${hud.maxLives}`}
+            title={`Lives: ${hud.lives}/${hud.maxLives}`}
+          >
+            {Array.from({ length: hud.maxLives }).map((_, idx) => {
+              const alive = idx < hud.lives;
+              return (
+                <Heart
+                  key={idx}
+                  className={
+                    alive
+                      ? 'h-3.5 w-3.5 fill-rose-500 text-rose-400 drop-shadow-[0_0_4px_rgba(244,63,94,0.65)]'
+                      : 'h-3.5 w-3.5 text-slate-600'
+                  }
+                />
+              );
+            })}
+          </div>
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          {/* 10-Minute Countdown Timer */}
+          <div
+            className={`flex items-center gap-1 font-mono-tabular text-[11px] font-semibold md:text-xs ${
+              hud.timeRemainingSeconds <= 60
+                ? 'animate-pulse text-red-400'
+                : hud.timeRemainingSeconds <= 120
+                  ? 'text-amber-300'
+                  : 'text-amber-200/95'
+            }`}
+            title="Time remaining to escape"
+          >
+            <Clock className="h-3 w-3 shrink-0" />
+            <span>{formatCountdown(hud.timeRemainingSeconds)}</span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-200">
@@ -115,7 +149,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             CAUGHT
           </div>
           <p className="mt-3 text-sm font-medium tracking-wide text-red-200/90 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
-            Returning to {hud.activeCheckpointLabel}...
+            {hud.lives > 0
+              ? `${hud.lives} ${hud.lives === 1 ? 'life' : 'lives'} left · Returning to ${hud.activeCheckpointLabel}...`
+              : 'No lives left...'}
           </p>
         </div>
       )}

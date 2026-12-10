@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Clock,
   Home,
   Play,
   RotateCcw,
+  Skull,
   Trophy,
   Volume2,
   VolumeX,
@@ -12,8 +14,13 @@ import { LandscapeGuard, useLandscapeEnforcement } from './components/LandscapeG
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { VirtualControls } from './components/VirtualControls';
-import { MonsterWaterEscapeEngine } from './game/engine';
 import {
+  GAME_TIME_LIMIT_SECONDS,
+  MAX_PLAYER_LIVES,
+  MonsterWaterEscapeEngine,
+} from './game/engine';
+import {
+  GameOverSummary,
   GameScreen,
   HudSnapshot,
   MonsterState,
@@ -37,6 +44,10 @@ const INITIAL_HUD: HudSnapshot = {
   safeCooldownRemaining: 0,
   playerCaught: false,
   runTimeSeconds: 0,
+  timeRemainingSeconds: GAME_TIME_LIMIT_SECONDS,
+  timeLimitSeconds: GAME_TIME_LIMIT_SECONDS,
+  lives: MAX_PLAYER_LIVES,
+  maxLives: MAX_PLAYER_LIVES,
   catchesCount: 0,
 };
 
@@ -48,6 +59,13 @@ function formatTime(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}.${tenths}`;
 }
 
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.ceil(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<MonsterWaterEscapeEngine | null>(null);
@@ -55,6 +73,7 @@ export default function App() {
   const [screen, setScreen] = useState<GameScreen>('title');
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [victorySummary, setVictorySummary] = useState<VictorySummary | null>(null);
+  const [gameOverSummary, setGameOverSummary] = useState<GameOverSummary | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showJoystick, setShowJoystick] = useState(true);
   const [muted, setMuted] = useState(false);
@@ -133,7 +152,13 @@ export default function App() {
       },
       onVictory: (summary) => {
         setVictorySummary(summary);
+        setGameOverSummary(null);
         setScreen('victory');
+      },
+      onGameOver: (summary) => {
+        setGameOverSummary(summary);
+        setVictorySummary(null);
+        setScreen('gameover');
       },
       hooks: {
         // Integrated across Parts 1–3:
@@ -168,6 +193,7 @@ export default function App() {
     }
     requestLandscapeLock();
     setVictorySummary(null);
+    setGameOverSummary(null);
     setScreen('playing');
     engineRef.current?.setScreen('playing');
   }, [requestLandscapeLock]);
@@ -194,6 +220,7 @@ export default function App() {
     }
     requestLandscapeLock();
     setVictorySummary(null);
+    setGameOverSummary(null);
     engineRef.current?.resetCourse();
     setScreen('playing');
     engineRef.current?.setScreen('playing');
@@ -201,6 +228,7 @@ export default function App() {
 
   const returnToTitle = useCallback(() => {
     setVictorySummary(null);
+    setGameOverSummary(null);
     engineRef.current?.resetCourse();
     setScreen('title');
     engineRef.current?.setScreen('title');
@@ -340,7 +368,7 @@ export default function App() {
             </svg>
 
             <p className="mt-1.5 text-xs font-medium text-amber-50 drop-shadow-[0_1px_5px_rgba(0,0,0,0.92)] md:mt-2.5 md:text-sm">
-              Don&apos;t Splash the Water · 4 Monsters · 4 Checkpoints · Flooded Evening Temple
+              3 Lives · 10 Min Limit · 4 Monsters · 4 Checkpoints · Flooded Evening Temple
             </p>
           </div>
 
@@ -405,8 +433,8 @@ export default function App() {
               Paused
             </h2>
             <p className="mt-1.5 text-xs text-slate-300">
-              Active spawn: {hud.activeCheckpointLabel} · Checkpoints {hud.checkpointsReached.length}/{hud.totalCheckpoints} ·{' '}
-              {formatTime(hud.runTimeSeconds)}
+              Lives: {hud.lives}/{hud.maxLives} · Time Left: {formatCountdown(hud.timeRemainingSeconds)} ·{' '}
+              Checkpoints {hud.checkpointsReached.length}/{hud.totalCheckpoints}
             </p>
 
             <div className="mt-5 flex flex-col gap-2.5">
@@ -483,10 +511,10 @@ export default function App() {
               <span aria-hidden="true" className="h-6 w-px bg-slate-700/70" />
               <div className="flex flex-col items-center">
                 <span className="text-[10px] tracking-wider text-slate-400 uppercase">
-                  Catches
+                  Lives Left
                 </span>
-                <span className="mt-0.5 font-mono-tabular text-sm font-semibold text-slate-100">
-                  {victorySummary?.catchesCount ?? hud.catchesCount}
+                <span className="mt-0.5 font-mono-tabular text-sm font-semibold text-rose-300">
+                  {victorySummary?.livesRemaining ?? hud.lives}/{victorySummary?.maxLives ?? hud.maxLives}
                 </span>
               </div>
             </div>
@@ -499,6 +527,87 @@ export default function App() {
               >
                 <RotateCcw className="h-4 w-4" />
                 <span>PLAY AGAIN</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={returnToTitle}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-slate-500/40 bg-[#0f1c33] px-5 py-3 text-sm font-semibold tracking-wide text-slate-100 transition-colors hover:bg-[#162745] active:scale-[0.98]"
+              >
+                <Home className="h-4 w-4" />
+                <span>MAIN MENU</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GAME OVER OVERLAY (Out of Lives or 10-Minute Timer Expired) */}
+      {screen === 'gameover' && !isPortraitBlocked && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-[radial-gradient(circle_at_center,rgba(88,12,20,0.62)_0%,rgba(6,8,16,0.94)_100%)] p-4">
+          <div className="max-h-[calc(100%-1.5rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-red-500/45 bg-[#120912]/95 p-5 text-center shadow-[0_24px_60px_rgba(0,0,0,0.9)] md:p-7">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-red-400/45 bg-[#2e0b12] text-red-200 shadow-lg md:mb-4 md:h-14 md:w-14">
+              {gameOverSummary?.reason === 'time' ? (
+                <Clock className="h-6 w-6 md:h-7 md:w-7" />
+              ) : (
+                <Skull className="h-6 w-6 md:h-7 md:w-7" />
+              )}
+            </div>
+
+            <h1 className="font-display text-3xl font-bold tracking-[0.14em] text-red-100 drop-shadow-[0_2px_14px_rgba(239,68,68,0.45)] md:text-5xl">
+              {gameOverSummary?.reason === 'time' ? "TIME'S UP!" : 'GAME OVER'}
+            </h1>
+
+            <p className="mt-2 text-xs font-semibold tracking-[0.2em] text-red-300/90 uppercase">
+              {gameOverSummary?.reason === 'time'
+                ? '10 MINUTE LIMIT REACHED'
+                : 'ALL 3 LIVES LOST'}
+            </p>
+
+            <p className="mt-2 text-sm text-slate-200">
+              {gameOverSummary?.reason === 'time'
+                ? 'You ran out of time before reaching the escape portal.'
+                : 'The water monsters caught you 3 times. Try again from the start.'}
+            </p>
+
+            {/* Run Summary Metadata */}
+            <div className="mt-6 flex items-center justify-center gap-4 border-y border-red-900/50 py-3.5 text-xs text-slate-300">
+              <div className="flex flex-col items-center">
+                <span className="text-[10px] tracking-wider text-slate-400 uppercase">
+                  Time Left
+                </span>
+                <span className="mt-0.5 font-mono-tabular text-sm font-semibold text-amber-200">
+                  {formatCountdown(gameOverSummary?.timeRemainingSeconds ?? hud.timeRemainingSeconds)}
+                </span>
+              </div>
+              <span aria-hidden="true" className="h-6 w-px bg-red-900/60" />
+              <div className="flex flex-col items-center">
+                <span className="text-[10px] tracking-wider text-slate-400 uppercase">
+                  Checkpoints
+                </span>
+                <span className="mt-0.5 font-mono-tabular text-sm font-semibold text-teal-200">
+                  {gameOverSummary?.checkpointsReached ?? hud.checkpointsReached.length}/{hud.totalCheckpoints}
+                </span>
+              </div>
+              <span aria-hidden="true" className="h-6 w-px bg-red-900/60" />
+              <div className="flex flex-col items-center">
+                <span className="text-[10px] tracking-wider text-slate-400 uppercase">
+                  Lives Left
+                </span>
+                <span className="mt-0.5 font-mono-tabular text-sm font-semibold text-red-300">
+                  {gameOverSummary?.livesRemaining ?? hud.lives}/{gameOverSummary?.maxLives ?? hud.maxLives}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+              <button
+                type="button"
+                onClick={playAgain}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-red-400/50 bg-[#521420] px-5 py-3 text-sm font-semibold tracking-wide text-white shadow-lg transition-colors hover:bg-[#6b1a2a] active:scale-[0.98]"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>TRY AGAIN</span>
               </button>
 
               <button

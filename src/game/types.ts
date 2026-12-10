@@ -2,13 +2,28 @@ import * as THREE from 'three';
 
 export type CameraMode = 'topdown' | 'firstperson';
 
-export type GameScreen = 'title' | 'playing' | 'paused' | 'victory';
+export type GameScreen = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
+
+export type GameOverReason = 'lives' | 'time';
 
 export interface VictorySummary {
   runTimeSeconds: number;
+  timeRemainingSeconds: number;
   checkpointsReached: number;
   catchesCount: number;
+  livesRemaining: number;
+  maxLives: number;
   cameraMode: CameraMode;
+}
+
+export interface GameOverSummary {
+  reason: GameOverReason;
+  runTimeSeconds: number;
+  timeRemainingSeconds: number;
+  checkpointsReached: number;
+  catchesCount: number;
+  livesRemaining: number;
+  maxLives: number;
 }
 
 export enum MonsterState {
@@ -237,6 +252,10 @@ export interface HudSnapshot {
   safeCooldownRemaining: number;
   playerCaught: boolean;
   runTimeSeconds: number;
+  timeRemainingSeconds: number;
+  timeLimitSeconds: number;
+  lives: number;
+  maxLives: number;
   catchesCount: number;
 }
 

@@ -572,6 +572,39 @@ export class GameAudio {
     }
   }
 
+  /** Somber descending horror chord played on Game Over (0 lives or time up) */
+  public playGameOver(): void {
+    if (!this.canPlay() || !this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+
+    const notes = [293.66, 261.63, 220.0, 164.81];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      const start = now + idx * 0.14;
+
+      osc.type = idx === notes.length - 1 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, start + 0.65);
+
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(900, start);
+      filter.frequency.exponentialRampToValueAtTime(260, start + 0.7);
+
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(idx === notes.length - 1 ? 0.16 : 0.12, start + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.75);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.78);
+    });
+  }
+
   public dispose(): void {
     if (this.ctx) {
       void this.ctx.close();
