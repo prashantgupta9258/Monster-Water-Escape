@@ -440,7 +440,14 @@ function createGlowSpriteTexture(): THREE.CanvasTexture {
  * zenith, warm amber-rose sunset bands, soft evening clouds, a low setting sun glow,
  * and a misty pale-warm horizon matching `scene.fog` (#d8c6b2).
  */
-function createEveningSkyTexture(): THREE.CanvasTexture {
+export function createLevelSkyTexture(theme?: {
+  skyStops: Array<[number, string]>;
+  cloudWarmRgba: string;
+  cloudCoolRgba: string;
+  sunColor: string;
+  sunGlowRgba: [string, string, string];
+  starAlpha: number;
+}): THREE.CanvasTexture {
   const width = 1024;
   const height = 512;
   const canvas = document.createElement('canvas');
@@ -449,18 +456,26 @@ function createEveningSkyTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d')!;
   const rand = seededRand(2049);
 
+  const stops: Array<[number, string]> = theme?.skyStops ?? [
+    [0.0, '#1f2238'],
+    [0.22, '#3d3652'],
+    [0.38, '#7a5462'],
+    [0.47, '#c77f59'],
+    [0.52, '#dfba95'],
+    [0.58, '#d8c6b2'],
+    [1.0, '#cbbba8'],
+  ];
+
   const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-  skyGrad.addColorStop(0.0, '#1f2238'); // Deep twilight evening zenith
-  skyGrad.addColorStop(0.22, '#3d3652'); // Dusk slate-violet
-  skyGrad.addColorStop(0.38, '#7a5462'); // Warm muted rose-mauve
-  skyGrad.addColorStop(0.47, '#c77f59'); // Golden-apricot evening sunset band
-  skyGrad.addColorStop(0.52, '#dfba95'); // Glowing misty peach horizon
-  skyGrad.addColorStop(0.58, '#d8c6b2'); // Exact scene.fog horizon blend
-  skyGrad.addColorStop(1.0, '#cbbba8'); // Lower hazy reflection matching white water
+  for (const [pos, col] of stops) {
+    skyGrad.addColorStop(pos, col);
+  }
   ctx.fillStyle = skyGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Soft wispy evening dusk clouds tinted gold & mauve
+  const warmCloud = theme?.cloudWarmRgba ?? 'rgba(246, 184, 132, 0.26)';
+  const coolCloud = theme?.cloudCoolRgba ?? 'rgba(148, 122, 146, 0.22)';
+
   for (let i = 0; i < 42; i++) {
     const cx = rand() * width;
     const cy = height * (0.16 + rand() * 0.28);
@@ -468,11 +483,8 @@ function createEveningSkyTexture(): THREE.CanvasTexture {
     const ry = 10 + rand() * 24;
     const cloudGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
     const warm = cy > height * 0.32;
-    cloudGrad.addColorStop(
-      0,
-      warm ? 'rgba(246, 184, 132, 0.26)' : 'rgba(148, 122, 146, 0.22)',
-    );
-    cloudGrad.addColorStop(1, 'rgba(148, 122, 146, 0)');
+    cloudGrad.addColorStop(0, warm ? warmCloud : coolCloud);
+    cloudGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(1, ry / rx);
@@ -483,33 +495,41 @@ function createEveningSkyTexture(): THREE.CanvasTexture {
     ctx.restore();
   }
 
-  // Low evening setting sun glow near the horizon
+  // Sun or Moon glow near the horizon
   const sunX = width * 0.5;
-  const sunY = height * 0.455;
+  const sunY = height * (theme && theme.starAlpha > 0.5 ? 0.32 : 0.455);
+  const glow = theme?.sunGlowRgba ?? [
+    'rgba(255, 244, 214, 0.96)',
+    'rgba(255, 198, 130, 0.65)',
+    'rgba(226, 132, 82, 0.26)',
+  ];
   const sunHalo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 190);
-  sunHalo.addColorStop(0, 'rgba(255, 244, 214, 0.96)');
-  sunHalo.addColorStop(0.16, 'rgba(255, 198, 130, 0.65)');
-  sunHalo.addColorStop(0.45, 'rgba(226, 132, 82, 0.26)');
-  sunHalo.addColorStop(1, 'rgba(216, 198, 178, 0)');
+  sunHalo.addColorStop(0, glow[0]);
+  sunHalo.addColorStop(0.16, glow[1]);
+  sunHalo.addColorStop(0.45, glow[2]);
+  sunHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = sunHalo;
   ctx.beginPath();
   ctx.arc(sunX, sunY, 190, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = '#fff5dc';
+  ctx.fillStyle = theme?.sunColor ?? '#fff5dc';
   ctx.beginPath();
   ctx.arc(sunX, sunY, 22, 0, Math.PI * 2);
   ctx.fill();
 
-  // A few very faint early-evening stars high near zenith
-  for (let i = 0; i < 65; i++) {
-    const sx = rand() * width;
-    const sy = rand() * (height * 0.22);
-    const r = 0.6 + rand() * 1.1;
-    ctx.fillStyle = `rgba(255, 240, 220, ${0.15 + rand() * 0.3})`;
-    ctx.beginPath();
-    ctx.arc(sx, sy, r, 0, Math.PI * 2);
-    ctx.fill();
+  const starMult = theme?.starAlpha ?? 0.3;
+  if (starMult > 0.02) {
+    const count = Math.round(65 + starMult * 120);
+    for (let i = 0; i < count; i++) {
+      const sx = rand() * width;
+      const sy = rand() * (height * 0.34);
+      const r = 0.6 + rand() * 1.25;
+      ctx.fillStyle = `rgba(255, 246, 232, ${Math.min(0.92, starMult * (0.35 + rand() * 0.65))})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -517,6 +537,10 @@ function createEveningSkyTexture(): THREE.CanvasTexture {
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.needsUpdate = true;
   return tex;
+}
+
+function createEveningSkyTexture(): THREE.CanvasTexture {
+  return createLevelSkyTexture();
 }
 
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {

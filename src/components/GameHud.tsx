@@ -64,8 +64,12 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
         }}
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-slate-100 md:gap-x-2.5 md:text-sm">
+          <span className="font-mono-tabular text-[11px] font-semibold text-sky-300 md:text-xs">
+            Lv {hud.levelId}/{hud.totalLevels}
+          </span>
+          <span aria-hidden="true" className="text-slate-500">·</span>
           <span className="truncate font-display text-xs tracking-wide text-amber-50 md:text-sm lg:text-base">
-            Monster Water Escape
+            {hud.levelName}
           </span>
           <span aria-hidden="true" className="text-slate-500">·</span>
           {/* 3 Lives Indicator */}

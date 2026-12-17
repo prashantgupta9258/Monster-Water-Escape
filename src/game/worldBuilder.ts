@@ -1,25 +1,26 @@
 import * as THREE from 'three';
-import {
-  CHECKPOINTS,
-  FINAL_PORTAL,
-  PLATFORMS,
-  POOLROOM_COLUMNS,
-  ROTATING_OBSTACLES,
-  WATER_CONFIG,
-} from './mapData';
-import { ProceduralTextureSet } from './textures';
+import { LEVELS } from './levels';
+import { createLevelSkyTexture, ProceduralTextureSet } from './textures';
 import { mergeMeshesByMaterial } from './meshBatch';
 import {
+  CheckpointDef,
+  LevelDefinition,
+  LevelTheme,
   PlatformDef,
+  PoolroomColumnDef,
+  PortalDef,
+  RotatingObstacleDef,
   RuntimeCheckpoint,
   RuntimeLadder,
   RuntimePlatform,
   RuntimePortal,
   RuntimeRotator,
   SolidCollider,
+  WaterZoneConfig,
 } from './types';
 
 export interface BuiltWorld {
+  worldRoot: THREE.Group;
   platforms: RuntimePlatform[];
   rotators: RuntimeRotator[];
   checkpoints: RuntimeCheckpoint[];
@@ -96,13 +97,19 @@ function createTempleCylinderGeometry(
  */
 function createDeepGreenBlueWaterMaterial(
   waterUniforms: { uTime: { value: number } },
+  theme: LevelTheme,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: waterUniforms.uTime,
-      uFogColor: { value: new THREE.Color(0xd8c6b2) },
-      uFogDensity: { value: 0.0138 },
+      uFogColor: { value: new THREE.Color(theme.fogColor) },
+      uFogDensity: { value: theme.fogDensity },
       uSunDir: { value: new THREE.Vector3(-42, 54, -56).normalize() },
+      uTroughColor: { value: new THREE.Vector3(...theme.waterTroughRgb) },
+      uMidColor: { value: new THREE.Vector3(...theme.waterMidRgb) },
+      uCrestColor: { value: new THREE.Vector3(...theme.waterCrestRgb) },
+      uRippleColor: { value: new THREE.Vector3(...theme.waterRippleRgb) },
+      uSpecColor: { value: new THREE.Vector3(...theme.waterSpecRgb) },
     },
     vertexShader: `
       uniform float uTime;
@@ -135,6 +142,11 @@ function createDeepGreenBlueWaterMaterial(
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       uniform vec3 uSunDir;
+      uniform vec3 uTroughColor;
+      uniform vec3 uMidColor;
+      uniform vec3 uCrestColor;
+      uniform vec3 uRippleColor;
+      uniform vec3 uSpecColor;
 
       varying vec3 vWorldPos;
       varying float vWaveHeight;
@@ -145,25 +157,18 @@ function createDeepGreenBlueWaterMaterial(
         float rB = cos(vWorldPos.x * 0.64 - vWorldPos.z * 0.88 - uTime * 1.0);
         float ripple = smoothstep(0.52, 0.95, rA * rB);
 
-        // Rich deep greenish-blue ocean-teal liquid water palette
-        vec3 troughDeep = vec3(0.016, 0.125, 0.165);
-        vec3 midGreenBlue = vec3(0.036, 0.235, 0.285);
-        vec3 crestTealBlue = vec3(0.072, 0.355, 0.405);
-
         float crestMix = clamp((vWaveHeight + 0.2) * 2.45, 0.0, 1.0);
-        vec3 col = mix(troughDeep, midGreenBlue, smoothstep(0.0, 0.55, crestMix));
-        col = mix(col, crestTealBlue, smoothstep(0.52, 1.0, crestMix));
+        vec3 col = mix(uTroughColor, uMidColor, smoothstep(0.0, 0.55, crestMix));
+        col = mix(col, uCrestColor, smoothstep(0.52, 1.0, crestMix));
 
-        // Subtle aqua ripple foam & warm golden-hour evening sunset glint
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
         vec3 approxNorm = normalize(vec3(rA * 0.14, 1.0, rB * 0.14));
         vec3 halfVec = normalize(uSunDir + viewDir);
         float spec = pow(max(dot(approxNorm, halfVec), 0.0), 28.0);
 
-        col += vec3(0.11, 0.28, 0.31) * ripple;
-        col += vec3(0.42, 0.34, 0.24) * spec * 0.55;
+        col += uRippleColor * ripple;
+        col += uSpecColor * spec * 0.55;
 
-        // Exact Three.js FogExp2 blend
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
@@ -258,6 +263,8 @@ function createPortalVortexMaterial(): THREE.ShaderMaterial {
 function buildFloatingPlatform(
   def: PlatformDef,
   pillarIndex: number,
+  waterConfig: WaterZoneConfig,
+  startYaw: number,
   shared: {
     stoneMat: THREE.Material;
     cobbleMat: THREE.Material;
@@ -328,7 +335,7 @@ function buildFloatingPlatform(
     if (def.pillarBase) {
       const pillarMat = shared.templePillarMats[pillarIndex % shared.templePillarMats.length];
       const shaftTopY = -slabHeight;
-      const shaftBottomY = WATER_CONFIG.floorY - def.position[1];
+      const shaftBottomY = waterConfig.floorY - def.position[1];
       const shaftH = Math.max(0.5, shaftTopY - shaftBottomY);
       const shaftW = sx * 0.78;
       const shaftD = sz * 0.78;
@@ -352,9 +359,9 @@ function buildFloatingPlatform(
       cap2.position.y = shaftTopY - 0.58;
       group.add(cap2);
 
-      // Stepped temple base plinth emerging from the white water
-      const waterLocalY = WATER_CONFIG.surfaceY - def.position[1];
-      const plinthH = 1.4 - WATER_CONFIG.floorY;
+      // Stepped temple base plinth emerging from the water
+      const waterLocalY = waterConfig.surfaceY - def.position[1];
+      const plinthH = 1.4 - waterConfig.floorY;
       const plinthGeo = new THREE.BoxGeometry(shaftW + 0.85, plinthH, shaftD + 0.85);
       const plinthTopGeo = new THREE.BoxGeometry(shaftW + 0.45, 0.45, shaftD + 0.45);
       disposables.push(plinthGeo, plinthTopGeo);
@@ -412,7 +419,7 @@ function buildFloatingPlatform(
     }
   }
 
-  // Starting platform directional guide chevrons pointing forward (-Z) toward the first temple stone
+  // Starting platform directional guide chevrons oriented toward startYaw
   if (def.kind === 'start') {
     const arrowMat = new THREE.MeshLambertMaterial({
       color: 0xfde68a,
@@ -425,6 +432,8 @@ function buildFloatingPlatform(
     const wingGeo = new THREE.BoxGeometry(0.18, 0.03, 0.82);
     disposables.push(arrowMat, wingGeo);
 
+    const arrowContainer = new THREE.Group();
+    arrowContainer.rotation.y = startYaw;
     for (let i = 0; i < 3; i++) {
       const chevron = new THREE.Group();
       chevron.position.set(0, 0.02, -0.7 - i * 1.25);
@@ -435,17 +444,19 @@ function buildFloatingPlatform(
       wingR.position.set(0.26, 0, 0.12);
       wingR.rotation.y = Math.PI / 4;
       chevron.add(wingL, wingR);
-      group.add(chevron);
+      arrowContainer.add(chevron);
     }
+    group.add(arrowContainer);
   }
 
   // Ancient evening temple stone brazier lanterns on key anchor sanctuaries
   if (def.hasLanterns && def.shape === 'box') {
     const lx = sx * 0.5 - 0.6;
     const lz = sz * 0.5 - 0.6;
+    const forwardZ = Math.cos(startYaw) >= 0 ? -lz : lz;
     const corners: Array<[number, number]> =
       def.kind === 'start'
-        ? [[-lx, -lz], [lx, -lz]]
+        ? [[-lx, forwardZ], [lx, forwardZ]]
         : [[-lx, lz], [lx, lz]];
 
     for (const [cx, cz] of corners) {
@@ -491,18 +502,20 @@ function buildFloatingPlatform(
  * carved stone collar bands, and classical temple capitals across the 8X basin.
  */
 function buildOldTempleColumns(
-  scene: THREE.Scene,
+  root: THREE.Group,
+  columns: PoolroomColumnDef[],
+  waterConfig: WaterZoneConfig,
   templePillarMats: THREE.Material[],
   templeTrimMat: THREE.Material,
   cragMat: THREE.Material,
   solidColliders: SolidCollider[],
   disposables: Array<{ dispose: () => void }>,
 ): void {
-  const floorY = WATER_CONFIG.floorY;
+  const floorY = waterConfig.floorY;
   const columnsRoot = new THREE.Group();
 
-  for (let idx = 0; idx < POOLROOM_COLUMNS.length; idx++) {
-    const col = POOLROOM_COLUMNS[idx];
+  for (let idx = 0; idx < columns.length; idx++) {
+    const col = columns[idx];
     const pillarMat = templePillarMats[idx % templePillarMats.length];
     const fullH = col.height - floorY;
     const centerY = floorY + fullH * 0.5;
@@ -653,15 +666,16 @@ function buildOldTempleColumns(
     columnsRoot.add(colGroup);
   }
 
-  // Merge all 43 old-temple columns (~344 meshes) by material into ~6 static draw calls!
+  // Merge all columns by material into ~6 static draw calls!
   mergeMeshesByMaterial(columnsRoot, disposables, { freezeMatrix: true });
   columnsRoot.matrixAutoUpdate = false;
   columnsRoot.updateMatrix();
-  scene.add(columnsRoot);
+  root.add(columnsRoot);
 }
 
 function buildRotatingObstacles(
-  scene: THREE.Scene,
+  root: THREE.Group,
+  rotatingObstacles: RotatingObstacleDef[],
   ironMat: THREE.Material,
   hazardMat: THREE.Material,
   disposables: Array<{ dispose: () => void }>,
@@ -680,7 +694,7 @@ function buildRotatingObstacles(
 
   const staticBasesRoot = new THREE.Group();
 
-  for (const def of ROTATING_OBSTACLES) {
+  for (const def of rotatingObstacles) {
     const baseGroup = new THREE.Group();
     baseGroup.position.set(def.pivot[0], def.pivot[1], def.pivot[2]);
 
@@ -740,7 +754,7 @@ function buildRotatingObstacles(
     // Collapse 10+ child meshes per rotator spinner into ~3 merged meshes!
     mergeMeshesByMaterial(spinner, disposables);
     spinner.rotation.y = def.initialAngle ?? 0;
-    scene.add(spinner);
+    root.add(spinner);
 
     result.push({
       def,
@@ -752,13 +766,14 @@ function buildRotatingObstacles(
   mergeMeshesByMaterial(staticBasesRoot, disposables, { freezeMatrix: true });
   staticBasesRoot.matrixAutoUpdate = false;
   staticBasesRoot.updateMatrix();
-  scene.add(staticBasesRoot);
+  root.add(staticBasesRoot);
 
   return result;
 }
 
 function buildCheckpoints(
-  scene: THREE.Scene,
+  root: THREE.Group,
+  checkpointsDef: CheckpointDef[],
   cobbleMat: THREE.Material,
   ironMat: THREE.Material,
   glowSprite: THREE.CanvasTexture,
@@ -774,7 +789,7 @@ function buildCheckpoints(
   const ringGeo = new THREE.TorusGeometry(0.84, 0.06, 10, 28);
   disposables.push(baseGeo, padGeo, obeliskGeo, crystalGeo, ringGeo);
 
-  for (const def of CHECKPOINTS) {
+  for (const def of checkpointsDef) {
     const group = new THREE.Group();
     group.position.set(def.position[0], def.position[1], def.position[2]);
 
@@ -863,7 +878,7 @@ function buildCheckpoints(
     group.add(particles);
 
     disposables.push(padMat, crystalMat, haloMat, pGeo, pMat);
-    scene.add(group);
+    root.add(group);
 
     result.push({
       def,
@@ -882,14 +897,14 @@ function buildCheckpoints(
 }
 
 function buildFinalPortal(
-  scene: THREE.Scene,
+  root: THREE.Group,
+  def: PortalDef,
   cobbleMat: THREE.Material,
   ironMat: THREE.Material,
   glowSprite: THREE.CanvasTexture,
   solidColliders: SolidCollider[],
   disposables: Array<{ dispose: () => void }>,
 ): RuntimePortal {
-  const def = FINAL_PORTAL;
   const group = new THREE.Group();
   group.position.set(def.position[0], def.position[1], def.position[2]);
   group.rotation.y = def.rotationY;
@@ -1058,7 +1073,7 @@ function buildFinalPortal(
   lightBlue.position.set(0, archCenterY, 1.2);
   group.add(lightBlue);
 
-  scene.add(group);
+  root.add(group);
 
   return {
     def,
@@ -1080,25 +1095,36 @@ export function buildHorrorObbyWorld(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
+  level: LevelDefinition = LEVELS[0],
 ): BuiltWorld {
   const disposables: Array<{ dispose: () => void }> = [];
   const solidColliders: SolidCollider[] = [];
+  const worldRoot = new THREE.Group();
+  scene.add(worldRoot);
 
-  // === 1. GOLDEN-DUSK EVENING ATMOSPHERE & THICK MYSTERIOUS EVENING FOG ===
-  scene.background = textures.skyTexture;
-  scene.fog = new THREE.FogExp2(0xd8c6b2, 0.0138);
+  const theme = level.theme;
+  const waterConfig = level.waterConfig;
 
-  // === 2. EVENING SUNSET LIGHTING RIG (Warm low-angle sun + cool twilight rim + deep water bounce) ===
-  const hemiLight = new THREE.HemisphereLight(0xf6cfa4, 0x7ea0a2, 1.22);
+  // === 1. LEVEL-THEMED ATMOSPHERE SKY & FOG ===
+  const levelSkyTex = createLevelSkyTexture(theme);
+  disposables.push(levelSkyTex);
+  scene.background = levelSkyTex;
+  scene.fog = new THREE.FogExp2(theme.fogColor, theme.fogDensity);
+
+  // === 2. LEVEL-THEMED LIGHTING RIG ===
+  const hemiLight = new THREE.HemisphereLight(
+    theme.hemiSkyColor,
+    theme.hemiGroundColor,
+    theme.hemiIntensity,
+  );
   hemiLight.position.set(0, 60, 0);
-  scene.add(hemiLight);
+  worldRoot.add(hemiLight);
 
-  // Low golden-hour evening sun casting long dramatic temple shadows up to 34m elevation
-  const eveningSun = new THREE.DirectionalLight(0xffb974, 2.25);
+  const eveningSun = new THREE.DirectionalLight(theme.sunLightColor, theme.sunLightIntensity);
   const sunOffset = new THREE.Vector3(-42, 54, -56);
   eveningSun.position.copy(sunOffset);
   eveningSun.target.position.set(0, 10, 0);
-  scene.add(eveningSun.target);
+  worldRoot.add(eveningSun.target);
   if (!isSoftwareGl) {
     eveningSun.castShadow = true;
     eveningSun.shadow.mapSize.set(1024, 1024);
@@ -1111,37 +1137,35 @@ export function buildHorrorObbyWorld(
     eveningSun.shadow.bias = -0.0005;
     eveningSun.shadow.normalBias = 0.03;
   }
-  scene.add(eveningSun);
+  worldRoot.add(eveningSun);
 
-  // Cool dusk twilight violet-blue fill light from opposite horizon for crisp silhouette contrast
-  const twilightRim = new THREE.DirectionalLight(0x8894c8, 0.72);
+  const twilightRim = new THREE.DirectionalLight(theme.rimLightColor, theme.rimLightIntensity);
   twilightRim.position.set(48, 24, 52);
-  scene.add(twilightRim);
+  worldRoot.add(twilightRim);
 
-  // === 3. SHARED FAST ANCIENT TEMPLE MATERIALS (MeshLambertMaterial = 4x faster on mobile/120fps desktop) ===
+  // === 3. SHARED FAST LEVEL-THEMED MATERIALS ===
   const stoneMat = new THREE.MeshLambertMaterial({
-    color: 0xd9ccb2, // Light beige / warm sandstone
+    color: theme.stoneTint,
     map: textures.stoneAlbedo,
   });
 
   const cobbleMat = new THREE.MeshLambertMaterial({
-    color: 0xe6dbc4, // Bright pale beige temple flagstone
+    color: theme.cobbleTint,
     map: textures.cobbleAlbedo,
   });
 
-  // 3 subtle old-temple pillar variations: Light Beige, Pale Brown, and Yellowish-Gray
   const templeBeigeMat = new THREE.MeshLambertMaterial({
-    color: 0xe2d5ba, // Light beige
+    color: theme.pillarTints[0],
     map: textures.templePillarAlbedo,
   });
 
   const templePaleBrownMat = new THREE.MeshLambertMaterial({
-    color: 0xc5ad8b, // Pale brown
+    color: theme.pillarTints[1],
     map: textures.templePillarAlbedo,
   });
 
   const templeYellowGrayMat = new THREE.MeshLambertMaterial({
-    color: 0xcfc7ac, // Yellowish-gray
+    color: theme.pillarTints[2],
     map: textures.templePillarAlbedo,
   });
 
@@ -1152,19 +1176,19 @@ export function buildHorrorObbyWorld(
   ];
 
   const templeTrimMat = new THREE.MeshLambertMaterial({
-    color: 0xe8ddc6, // Light carved beige cornice / plinth trim
+    color: theme.trimTint,
     map: textures.cobbleAlbedo,
   });
 
   const cragMat = new THREE.MeshLambertMaterial({
-    color: 0xc2b092, // Weathered pale-brown temple base stone
+    color: theme.cragTint,
     map: textures.cragAlbedo,
   });
 
   const ironMat = isSoftwareGl
     ? new THREE.MeshLambertMaterial({ color: 0x4e4238 })
     : new THREE.MeshStandardMaterial({
-        color: 0x4e4238, // Aged dark bronze / temple iron
+        color: 0x4e4238,
         roughness: 0.42,
         metalness: 0.74,
       });
@@ -1179,13 +1203,13 @@ export function buildHorrorObbyWorld(
       });
 
   const lanternGlowMat = new THREE.MeshBasicMaterial({
-    color: 0xffdf8e,
+    color: theme.lanternColor,
   });
 
   const safeTrimMat = new THREE.MeshLambertMaterial({
-    color: 0xd4c3a3,
-    emissive: 0x6b5638,
-    emissiveIntensity: 0.32,
+    color: theme.safeTrimColor,
+    emissive: theme.safeTrimEmissive,
+    emissiveIntensity: 0.36,
   });
 
   const postGeo = new THREE.BoxGeometry(0.32, 1.3, 0.32);
@@ -1209,23 +1233,25 @@ export function buildHorrorObbyWorld(
     lanternCoreGeo,
   );
 
-  // === 4. ULTRA-FAST ANIMATED DEEP GREENISH-BLUE WATER ACROSS THE 8X ARENA ===
+  // === 4. ULTRA-FAST ANIMATED THEMED WATER ===
   const waterUniforms = { uTime: { value: 0 } };
   const waterSegs = isSoftwareGl ? 18 : 30;
-  const waterGeo = new THREE.PlaneGeometry(WATER_CONFIG.extent, WATER_CONFIG.extent, waterSegs, waterSegs);
-  const waterMat = createDeepGreenBlueWaterMaterial(waterUniforms);
+  const waterGeo = new THREE.PlaneGeometry(waterConfig.extent, waterConfig.extent, waterSegs, waterSegs);
+  const waterMat = createDeepGreenBlueWaterMaterial(waterUniforms, theme);
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.rotation.x = -Math.PI / 2;
-  waterMesh.position.y = WATER_CONFIG.surfaceY;
+  waterMesh.position.y = waterConfig.surfaceY;
   waterMesh.receiveShadow = false;
   waterMesh.matrixAutoUpdate = false;
   waterMesh.updateMatrix();
-  scene.add(waterMesh);
+  worldRoot.add(waterMesh);
   disposables.push(waterGeo, waterMat);
 
-  // === 5. 42 MONUMENTAL OLD-TEMPLE PILLARS ===
+  // === 5. MONUMENTAL LEVEL COLUMNS ===
   buildOldTempleColumns(
-    scene,
+    worldRoot,
+    level.columns,
+    waterConfig,
     templePillarMats,
     templeTrimMat,
     cragMat,
@@ -1233,7 +1259,7 @@ export function buildHorrorObbyWorld(
     disposables,
   );
 
-  // === 6. EXTENDED & HARDER ANCIENT TEMPLE PARKOUR PLATFORMS ===
+  // === 6. LEVEL PARKOUR PLATFORMS ===
   const platforms: RuntimePlatform[] = [];
   const sharedPlatformAssets = {
     stoneMat,
@@ -1257,7 +1283,7 @@ export function buildHorrorObbyWorld(
   const instancedAllDefs: PlatformDef[] = [];
   const staticCourseRoot = new THREE.Group();
 
-  for (const def of PLATFORMS) {
+  for (const def of level.platforms) {
     const canInstance =
       def.safeFromMonster &&
       def.shape === 'box' &&
@@ -1297,13 +1323,19 @@ export function buildHorrorObbyWorld(
       continue;
     }
 
-    const built = buildFloatingPlatform(def, pillarIdx++, sharedPlatformAssets, disposables);
+    const built = buildFloatingPlatform(
+      def,
+      pillarIdx++,
+      waterConfig,
+      level.startSpawn.yaw,
+      sharedPlatformAssets,
+      disposables,
+    );
     if (!def.moving) {
       staticCourseRoot.add(built.group);
     } else {
-      // Collapse each moving platform's slab + rim + accent trim into minimal draw calls
       mergeMeshesByMaterial(built.group, disposables);
-      scene.add(built.group);
+      worldRoot.add(built.group);
     }
     platforms.push(built);
     if (def.pillarBase && def.shape === 'box') {
@@ -1311,7 +1343,7 @@ export function buildHorrorObbyWorld(
         shape: 'box',
         x: def.position[0],
         z: def.position[2],
-        minY: WATER_CONFIG.floorY,
+        minY: waterConfig.floorY,
         maxY: def.position[1] - def.size[1] - 0.05,
         halfWidth: def.size[0] * 0.43,
         halfDepth: def.size[2] * 0.43,
@@ -1319,13 +1351,12 @@ export function buildHorrorObbyWorld(
     }
   }
 
-  // Merge all ~77 static course platforms (~240 meshes) by material into ~9 draw calls total!
   mergeMeshesByMaterial(staticCourseRoot, disposables, { freezeMatrix: true });
   staticCourseRoot.matrixAutoUpdate = false;
   staticCourseRoot.updateMatrix();
-  scene.add(staticCourseRoot);
+  worldRoot.add(staticCourseRoot);
 
-  // Render all 700+ water refuge platforms in ONLY 3 GPU draw calls via InstancedMesh!
+  // Render all water refuge platforms in ONLY 3 GPU draw calls via InstancedMesh!
   if (instancedAllDefs.length > 0) {
     const unitSlabGeo = createWorldStoneBoxGeometry(1, 1, 1, 0.72);
     const unitRimGeo = new THREE.BoxGeometry(1, 1, 1);
@@ -1351,7 +1382,7 @@ export function buildHorrorObbyWorld(
       inst.instanceMatrix.needsUpdate = true;
       inst.matrixAutoUpdate = false;
       inst.updateMatrix();
-      scene.add(inst);
+      worldRoot.add(inst);
       disposables.push(inst);
     };
 
@@ -1373,16 +1404,23 @@ export function buildHorrorObbyWorld(
     rimInst.instanceMatrix.needsUpdate = true;
     rimInst.matrixAutoUpdate = false;
     rimInst.updateMatrix();
-    scene.add(rimInst);
+    worldRoot.add(rimInst);
     disposables.push(rimInst);
   }
 
-  // === 7. 8 ROTATING OBSTACLES ===
-  const rotators = buildRotatingObstacles(scene, ironMat, hazardMat, disposables);
+  // === 7. ROTATING OBSTACLES ===
+  const rotators = buildRotatingObstacles(
+    worldRoot,
+    level.rotatingObstacles,
+    ironMat,
+    hazardMat,
+    disposables,
+  );
 
-  // === 8. 3 GLOWING CHECKPOINTS ===
+  // === 8. GLOWING CHECKPOINTS ===
   const checkpoints = buildCheckpoints(
-    scene,
+    worldRoot,
+    level.checkpoints,
     cobbleMat,
     ironMat,
     textures.glowSprite,
@@ -1392,7 +1430,8 @@ export function buildHorrorObbyWorld(
 
   // === 9. FINAL GLOWING ESCAPE PORTAL ===
   const portal = buildFinalPortal(
-    scene,
+    worldRoot,
+    level.portal,
     cobbleMat,
     ironMat,
     textures.glowSprite,
@@ -1400,7 +1439,7 @@ export function buildHorrorObbyWorld(
     disposables,
   );
 
-  // === 10. DRIFTING EVENING FOG MIST MOTES OVER THE WHITE WATER (GPU-only animation) ===
+  // === 10. DRIFTING LEVEL-THEMED MIST MOTES OVER THE WATER ===
   const mistCount = 130;
   const mistPos = new Float32Array(mistCount * 3);
   const mistBaseY = new Float32Array(mistCount);
@@ -1414,16 +1453,16 @@ export function buildHorrorObbyWorld(
   const mistGeo = new THREE.BufferGeometry();
   mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
   const mistMat = new THREE.PointsMaterial({
-    color: 0xf7ece0,
+    color: theme.mistColor,
     map: textures.glowSprite,
     size: 1.15,
     transparent: true,
-    opacity: 0.28,
+    opacity: theme.mistOpacity,
     depthWrite: false,
     blending: THREE.NormalBlending,
   });
   const mistParticles = new THREE.Points(mistGeo, mistMat);
-  scene.add(mistParticles);
+  worldRoot.add(mistParticles);
   disposables.push(mistGeo, mistMat);
 
   // Pre-filter moving platforms so per-frame update iterates only ~16 slabs instead of ~796
@@ -1521,12 +1560,14 @@ export function buildHorrorObbyWorld(
   };
 
   const dispose = () => {
+    worldRoot.removeFromParent();
     for (const d of disposables) {
       d.dispose();
     }
   };
 
   return {
+    worldRoot,
     platforms,
     rotators,
     checkpoints,

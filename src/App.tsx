@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowRight,
   Clock,
   Home,
+  MapPin,
   Play,
   RotateCcw,
   Skull,
@@ -19,6 +21,7 @@ import {
   MAX_PLAYER_LIVES,
   MonsterWaterEscapeEngine,
 } from './game/engine';
+import { LEVELS } from './game/levels';
 import {
   GameOverSummary,
   GameScreen,
@@ -27,9 +30,14 @@ import {
   VictorySummary,
 } from './game/types';
 
+const FIRST_LEVEL = LEVELS[0];
+
 const INITIAL_HUD: HudSnapshot = {
+  levelId: FIRST_LEVEL.id,
+  levelName: FIRST_LEVEL.name,
+  totalLevels: LEVELS.length,
   activeCheckpointIndex: 0,
-  totalCheckpoints: 4,
+  totalCheckpoints: FIRST_LEVEL.checkpoints.length,
   activeCheckpointLabel: 'Start',
   checkpointsReached: [],
   portalReached: false,
@@ -44,8 +52,8 @@ const INITIAL_HUD: HudSnapshot = {
   safeCooldownRemaining: 0,
   playerCaught: false,
   runTimeSeconds: 0,
-  timeRemainingSeconds: GAME_TIME_LIMIT_SECONDS,
-  timeLimitSeconds: GAME_TIME_LIMIT_SECONDS,
+  timeRemainingSeconds: FIRST_LEVEL.timeLimitSeconds ?? GAME_TIME_LIMIT_SECONDS,
+  timeLimitSeconds: FIRST_LEVEL.timeLimitSeconds ?? GAME_TIME_LIMIT_SECONDS,
   lives: MAX_PLAYER_LIVES,
   maxLives: MAX_PLAYER_LIVES,
   catchesCount: 0,
@@ -71,6 +79,7 @@ export default function App() {
   const engineRef = useRef<MonsterWaterEscapeEngine | null>(null);
 
   const [screen, setScreen] = useState<GameScreen>('title');
+  const [selectedLevelIndex, setSelectedLevelIndex] = useState(0);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [victorySummary, setVictorySummary] = useState<VictorySummary | null>(null);
   const [gameOverSummary, setGameOverSummary] = useState<GameOverSummary | null>(null);
@@ -78,6 +87,7 @@ export default function App() {
   const [showJoystick, setShowJoystick] = useState(true);
   const [muted, setMuted] = useState(false);
   const { isPortraitBlocked, requestLandscapeLock } = useLandscapeEnforcement();
+  const selectedLevel = LEVELS[selectedLevelIndex] ?? LEVELS[0];
   const [viewportBox, setViewportBox] = useState<{
     width: number;
     height: number;
@@ -186,6 +196,12 @@ export default function App() {
     }
   }, [isPortraitBlocked]);
 
+  const handleSelectLevel = useCallback((index: number) => {
+    const safeIdx = Math.max(0, Math.min(LEVELS.length - 1, index));
+    setSelectedLevelIndex(safeIdx);
+    engineRef.current?.setLevel(safeIdx);
+  }, []);
+
   const startGame = useCallback(() => {
     if (portraitBlockedRef.current) {
       requestLandscapeLock();
@@ -194,9 +210,25 @@ export default function App() {
     requestLandscapeLock();
     setVictorySummary(null);
     setGameOverSummary(null);
+    engineRef.current?.resetCourse();
     setScreen('playing');
     engineRef.current?.setScreen('playing');
   }, [requestLandscapeLock]);
+
+  const startNextLevel = useCallback(() => {
+    if (portraitBlockedRef.current) {
+      requestLandscapeLock();
+      return;
+    }
+    requestLandscapeLock();
+    const nextIdx = Math.min(LEVELS.length - 1, selectedLevelIndex + 1);
+    setSelectedLevelIndex(nextIdx);
+    setVictorySummary(null);
+    setGameOverSummary(null);
+    engineRef.current?.setLevel(nextIdx, true);
+    setScreen('playing');
+    engineRef.current?.setScreen('playing');
+  }, [requestLandscapeLock, selectedLevelIndex]);
 
   const pauseGame = useCallback(() => {
     setScreen('paused');
@@ -367,20 +399,71 @@ export default function App() {
               />
             </svg>
 
-            <p className="mt-1.5 text-xs font-medium text-amber-50 drop-shadow-[0_1px_5px_rgba(0,0,0,0.92)] md:mt-2.5 md:text-sm">
-              3 Lives · 10 Min Limit · 4 Monsters · 4 Checkpoints · Flooded Evening Temple
+            <p className="mt-1 text-xs font-medium text-amber-50 drop-shadow-[0_1px_5px_rgba(0,0,0,0.92)] md:mt-2 md:text-sm">
+              3 Lives · 10 Min Limit · {selectedLevel.monsterSpawns.length} Monsters · {selectedLevel.checkpoints.length} Checkpoints · {selectedLevel.mapType}
             </p>
           </div>
 
-          <div className="mx-auto flex flex-col items-center gap-2.5 md:gap-3.5">
+          <div className="mx-auto flex w-full max-w-4xl flex-col items-center gap-2 md:gap-3">
+            {/* Multi-Map Level Selector */}
+            <div className="pointer-events-auto grid w-full grid-cols-2 gap-1.5 sm:gap-2 md:grid-cols-4 md:gap-2.5">
+              {LEVELS.map((lvl, idx) => {
+                const isSelected = idx === selectedLevelIndex;
+                return (
+                  <button
+                    key={lvl.key}
+                    type="button"
+                    onClick={() => handleSelectLevel(idx)}
+                    style={{
+                      borderColor: isSelected ? lvl.accentHex : undefined,
+                    }}
+                    className={`group flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition-all md:px-3 md:py-2.5 ${
+                      isSelected
+                        ? 'bg-[#10203a]/92 shadow-[0_8px_24px_rgba(0,0,0,0.65)] ring-1 ring-white/25'
+                        : 'border-slate-500/30 bg-[#071021]/78 hover:border-slate-300/45 hover:bg-[#0d1a33]/88'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1">
+                      <span
+                        className="flex items-center gap-1 font-mono-tabular text-[10px] font-bold tracking-wider uppercase md:text-[11px]"
+                        style={{ color: lvl.accentHex }}
+                      >
+                        <MapPin className="h-3 w-3 shrink-0" />
+                        Level {lvl.id}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9px] font-semibold tracking-wide uppercase md:text-[10px] ${
+                          lvl.difficulty === 'Normal'
+                            ? 'bg-emerald-500/20 text-emerald-200'
+                            : lvl.difficulty === 'Hard'
+                              ? 'bg-sky-500/20 text-sky-200'
+                              : lvl.difficulty === 'Extreme'
+                                ? 'bg-orange-500/25 text-orange-200'
+                                : 'bg-rose-500/25 text-rose-200'
+                        }`}
+                      >
+                        {lvl.difficulty}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 line-clamp-1 font-display text-xs font-semibold text-white md:text-sm">
+                      {lvl.name}
+                    </div>
+                    <div className="line-clamp-1 text-[10px] text-slate-300/90 md:text-[11px]">
+                      {lvl.mapType}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={startGame}
-                className="flex items-center gap-2.5 rounded-xl border border-sky-300/45 bg-[#122645] px-7 py-3 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(3,10,24,0.75)] transition-colors duration-150 hover:border-sky-200/75 hover:bg-[#19335c] active:scale-[0.98] md:px-8 md:py-3.5 md:text-base"
+                className="flex items-center gap-2.5 rounded-xl border border-sky-300/45 bg-[#122645] px-7 py-2.5 text-sm font-semibold text-white shadow-[0_10px_30px_rgba(3,10,24,0.75)] transition-colors duration-150 hover:border-sky-200/75 hover:bg-[#19335c] active:scale-[0.98] md:px-8 md:py-3 md:text-base"
               >
                 <Play className="h-4 w-4 fill-current" />
-                <span>Start Course</span>
+                <span>Play Level {selectedLevel.id}</span>
               </button>
 
               <PWAInstallButton />
@@ -390,7 +473,7 @@ export default function App() {
                 onClick={handleToggleMute}
                 aria-label={muted ? 'Unmute audio' : 'Mute audio'}
                 title={muted ? 'Unmute audio' : 'Mute audio'}
-                className="flex items-center justify-center rounded-xl border border-slate-400/25 bg-[#081224]/90 p-3 text-slate-200 shadow-lg transition-colors hover:bg-slate-800/80 hover:text-white md:p-3.5"
+                className="flex items-center justify-center rounded-xl border border-slate-400/25 bg-[#081224]/90 p-2.5 text-slate-200 shadow-lg transition-colors hover:bg-slate-800/80 hover:text-white md:p-3"
               >
                 {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
@@ -432,7 +515,10 @@ export default function App() {
             <h2 className="font-display text-2xl font-semibold tracking-wide text-slate-100">
               Paused
             </h2>
-            <p className="mt-1.5 text-xs text-slate-300">
+            <p className="mt-1 text-xs font-medium text-sky-300">
+              Level {hud.levelId}/{hud.totalLevels} · {hud.levelName}
+            </p>
+            <p className="mt-1 text-xs text-slate-300">
               Lives: {hud.lives}/{hud.maxLives} · Time Left: {formatCountdown(hud.timeRemainingSeconds)} ·{' '}
               Checkpoints {hud.checkpointsReached.length}/{hud.totalCheckpoints}
             </p>
@@ -484,11 +570,13 @@ export default function App() {
             </h1>
 
             <p className="mt-2 text-xs font-semibold tracking-[0.22em] text-violet-200 uppercase">
-              MONSTER WATER ESCAPE COMPLETED
+              LEVEL {victorySummary?.levelId ?? hud.levelId}/{victorySummary?.totalLevels ?? hud.totalLevels} · {victorySummary?.levelName ?? hud.levelName}
             </p>
 
             <p className="mt-2 text-sm text-slate-200">
-              Congratulations! You escaped the monster.
+              {(victorySummary?.levelId ?? hud.levelId) < LEVELS.length
+                ? 'Course cleared! Ready for the next map.'
+                : 'All 4 map levels conquered!'}
             </p>
 
             {/* Clean Run Summary Metadata */}
@@ -520,6 +608,17 @@ export default function App() {
             </div>
 
             <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+              {(victorySummary?.levelId ?? hud.levelId) < LEVELS.length && (
+                <button
+                  type="button"
+                  onClick={startNextLevel}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-emerald-300/50 bg-[#144536] px-5 py-3 text-sm font-semibold tracking-wide text-white shadow-lg transition-colors hover:bg-[#1a5946] active:scale-[0.98]"
+                >
+                  <span>NEXT LEVEL</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={playAgain}
@@ -559,6 +658,7 @@ export default function App() {
             </h1>
 
             <p className="mt-2 text-xs font-semibold tracking-[0.2em] text-red-300/90 uppercase">
+              LEVEL {gameOverSummary?.levelId ?? hud.levelId} · {gameOverSummary?.levelName ?? hud.levelName} ·{' '}
               {gameOverSummary?.reason === 'time'
                 ? '10 MINUTE LIMIT REACHED'
                 : 'ALL 3 LIVES LOST'}

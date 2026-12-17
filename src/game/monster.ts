@@ -5,6 +5,7 @@ import {
   MonsterState,
   RuntimePlatform,
   SolidCollider,
+  WaterZoneConfig,
 } from './types';
 
 interface WaterObstacle {
@@ -46,6 +47,7 @@ export interface MonsterSpawnOptions {
   preferredSpawn?: [number, number];
   speedScale?: number;
   lowPowerGpu?: boolean;
+  waterConfig?: WaterZoneConfig;
 }
 
 // Reusable scratch vectors & static avoidance offsets (zero per-frame GC allocations)
@@ -946,6 +948,7 @@ export class WaterMonster {
   private readonly callbacks: MonsterCallbacks;
   private readonly preferredSpawn: [number, number];
   private readonly speedScale: number;
+  private readonly waterConfig: WaterZoneConfig;
 
   constructor(
     platforms: RuntimePlatform[],
@@ -956,6 +959,7 @@ export class WaterMonster {
     this.callbacks = callbacks;
     this.preferredSpawn = options.preferredSpawn ?? [-32, 86];
     this.speedScale = options.speedScale ?? 1.0;
+    this.waterConfig = options.waterConfig ?? WATER_CONFIG;
     this.rig = buildMonsterRig(options.lowPowerGpu ?? false);
     this.buildWaterObstacles(platforms, solidColliders);
 
@@ -1021,10 +1025,10 @@ export class WaterMonster {
     const rawX = playerPos.x + (playerVel ? playerVel.x * leadTime : 0);
     const rawZ = playerPos.z + (playerVel ? playerVel.z * leadTime : 0);
 
-    const bounds = WATER_CONFIG.monsterPatrolBounds;
+    const bounds = this.waterConfig.monsterPatrolBounds;
     const tx = THREE.MathUtils.clamp(rawX, bounds.minX + 2.2, bounds.maxX - 2.2);
     const tz = THREE.MathUtils.clamp(rawZ, bounds.minZ + 2.2, bounds.maxZ - 2.2);
-    this.lastSplashTarget.set(tx, WATER_CONFIG.surfaceY, tz);
+    this.lastSplashTarget.set(tx, this.waterConfig.surfaceY, tz);
     this.arrivedAtSplash = false;
 
     const wasChasing = this.state === MonsterState.CHASE;
@@ -1093,7 +1097,7 @@ export class WaterMonster {
 
     if (pushed) {
       this.resolveWaterObstacles();
-      this.rig.root.position.set(this.position.x, WATER_CONFIG.surfaceY, this.position.z);
+      this.rig.root.position.set(this.position.x, this.waterConfig.surfaceY, this.position.z);
     }
   }
 
@@ -1124,7 +1128,7 @@ export class WaterMonster {
         this.resetTimer = 0;
       }
       this.stepWander(dt);
-      this.rig.root.position.set(this.position.x, WATER_CONFIG.surfaceY, this.position.z);
+      this.rig.root.position.set(this.position.x, this.waterConfig.surfaceY, this.position.z);
       this.rig.root.rotation.y = this.yaw;
       this.animateRig(dt, elapsed);
       return;
@@ -1231,7 +1235,7 @@ export class WaterMonster {
       }
     }
 
-    this.rig.root.position.set(this.position.x, WATER_CONFIG.surfaceY, this.position.z);
+    this.rig.root.position.set(this.position.x, this.waterConfig.surfaceY, this.position.z);
     this.rig.root.rotation.y = this.yaw;
 
     // Thick evening fog reaches >97% opacity past 138m; hide far monsters to save ~24 draw calls each
@@ -1471,7 +1475,7 @@ export class WaterMonster {
   }
 
   private isPointBlocked(x: number, z: number, radius: number): boolean {
-    const b = WATER_CONFIG.monsterPatrolBounds;
+    const b = this.waterConfig.monsterPatrolBounds;
     if (x < b.minX + radius || x > b.maxX - radius || z < b.minZ + radius || z > b.maxZ - radius) {
       return true;
     }
@@ -1575,15 +1579,15 @@ export class WaterMonster {
       }
     }
 
-    // Clamp strictly inside WATER_CONFIG.monsterPatrolBounds
-    const b = WATER_CONFIG.monsterPatrolBounds;
+    // Clamp strictly inside level's monsterPatrolBounds
+    const b = this.waterConfig.monsterPatrolBounds;
     this.position.x = THREE.MathUtils.clamp(this.position.x, b.minX + 1.8, b.maxX - 1.8);
     this.position.z = THREE.MathUtils.clamp(this.position.z, b.minZ + 1.8, b.maxZ - 1.8);
-    this.position.y = WATER_CONFIG.surfaceY;
+    this.position.y = this.waterConfig.surfaceY;
   }
 
   private pickNewWanderTarget(): void {
-    const b = WATER_CONFIG.monsterPatrolBounds;
+    const b = this.waterConfig.monsterPatrolBounds;
     for (let attempt = 0; attempt < 40; attempt++) {
       const rx = THREE.MathUtils.lerp(b.minX + 5, b.maxX - 5, Math.random());
       const rz = THREE.MathUtils.lerp(b.minZ + 5, b.maxZ - 5, Math.random());
@@ -1592,11 +1596,11 @@ export class WaterMonster {
         (rz - this.position.z) * (rz - this.position.z);
       if (distSq < 16 * 16) continue;
       if (!this.isPointBlocked(rx, rz, MONSTER_RADIUS + 0.6)) {
-        this.wanderTarget.set(rx, WATER_CONFIG.surfaceY, rz);
+        this.wanderTarget.set(rx, this.waterConfig.surfaceY, rz);
         return;
       }
     }
-    this.wanderTarget.set(0, WATER_CONFIG.surfaceY, 20);
+    this.wanderTarget.set(0, this.waterConfig.surfaceY, 20);
   }
 
   private findOpenWaterPoint(
@@ -1606,14 +1610,14 @@ export class WaterMonster {
     avoidZ: number,
     minAvoidDist: number,
   ): THREE.Vector3 {
-    const b = WATER_CONFIG.monsterPatrolBounds;
+    const b = this.waterConfig.monsterPatrolBounds;
     const minAvoidSq = minAvoidDist * minAvoidDist;
 
     if (
       !this.isPointBlocked(prefX, prefZ, MONSTER_RADIUS + 0.6) &&
       (prefX - avoidX) * (prefX - avoidX) + (prefZ - avoidZ) * (prefZ - avoidZ) >= minAvoidSq
     ) {
-      return new THREE.Vector3(prefX, WATER_CONFIG.surfaceY, prefZ);
+      return new THREE.Vector3(prefX, this.waterConfig.surfaceY, prefZ);
     }
 
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -1622,10 +1626,10 @@ export class WaterMonster {
       const dAvoidSq = (rx - avoidX) * (rx - avoidX) + (rz - avoidZ) * (rz - avoidZ);
       if (dAvoidSq < minAvoidSq) continue;
       if (!this.isPointBlocked(rx, rz, MONSTER_RADIUS + 0.6)) {
-        return new THREE.Vector3(rx, WATER_CONFIG.surfaceY, rz);
+        return new THREE.Vector3(rx, this.waterConfig.surfaceY, rz);
       }
     }
-    return new THREE.Vector3(-22, WATER_CONFIG.surfaceY, 26);
+    return new THREE.Vector3(-22, this.waterConfig.surfaceY, 26);
   }
 
   /**

@@ -6,7 +6,81 @@ export type GameScreen = 'title' | 'playing' | 'paused' | 'victory' | 'gameover'
 
 export type GameOverReason = 'lives' | 'time';
 
+export type LevelDifficulty = 'Normal' | 'Hard' | 'Extreme' | 'Nightmare';
+
+export interface MonsterSpawnZone {
+  id: string;
+  preferredPos: [number, number];
+  speedScale: number;
+}
+
+export interface LevelTheme {
+  skyStops: Array<[number, string]>;
+  cloudWarmRgba: string;
+  cloudCoolRgba: string;
+  sunColor: string;
+  sunGlowRgba: [string, string, string];
+  starAlpha: number;
+  fogColor: number;
+  fogDensity: number;
+  hemiSkyColor: number;
+  hemiGroundColor: number;
+  hemiIntensity: number;
+  sunLightColor: number;
+  sunLightIntensity: number;
+  rimLightColor: number;
+  rimLightIntensity: number;
+  waterTroughRgb: [number, number, number];
+  waterMidRgb: [number, number, number];
+  waterCrestRgb: [number, number, number];
+  waterRippleRgb: [number, number, number];
+  waterSpecRgb: [number, number, number];
+  stoneTint: number;
+  cobbleTint: number;
+  pillarTints: [number, number, number];
+  trimTint: number;
+  cragTint: number;
+  safeTrimColor: number;
+  safeTrimEmissive: number;
+  lanternColor: number;
+  mistColor: number;
+  mistOpacity: number;
+  wakeColor: number;
+}
+
+export interface LevelDefinition {
+  id: number;
+  key: string;
+  name: string;
+  mapType: string;
+  difficulty: LevelDifficulty;
+  accentHex: string;
+  description: string;
+  timeLimitSeconds: number;
+  waterConfig: WaterZoneConfig;
+  chamber: {
+    halfWidth: number;
+    halfDepth: number;
+    wallHeight: number;
+  };
+  startSpawn: {
+    position: [number, number, number];
+    yaw: number;
+  };
+  monsterSpawns: MonsterSpawnZone[];
+  platforms: PlatformDef[];
+  columns: PoolroomColumnDef[];
+  rotatingObstacles: RotatingObstacleDef[];
+  checkpoints: CheckpointDef[];
+  portal: PortalDef;
+  ladders: LadderDef[];
+  theme: LevelTheme;
+}
+
 export interface VictorySummary {
+  levelId: number;
+  levelName: string;
+  totalLevels: number;
   runTimeSeconds: number;
   timeRemainingSeconds: number;
   checkpointsReached: number;
@@ -17,6 +91,8 @@ export interface VictorySummary {
 }
 
 export interface GameOverSummary {
+  levelId: number;
+  levelName: string;
   reason: GameOverReason;
   runTimeSeconds: number;
   timeRemainingSeconds: number;
@@ -236,6 +312,9 @@ export interface RuntimeLadder {
 }
 
 export interface HudSnapshot {
+  levelId: number;
+  levelName: string;
+  totalLevels: number;
   activeCheckpointIndex: number;
   totalCheckpoints: number;
   activeCheckpointLabel: string;
