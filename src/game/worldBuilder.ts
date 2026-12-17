@@ -19,8 +19,96 @@ import {
   WaterZoneConfig,
 } from './types';
 
+export interface WorldLightingRig {
+  hemiLight: THREE.HemisphereLight;
+  eveningSun: THREE.DirectionalLight;
+  twilightRim: THREE.DirectionalLight;
+  sunOffset: THREE.Vector3;
+  fog: THREE.FogExp2;
+  lastShadowSnapX: number;
+  lastShadowSnapZ: number;
+}
+
+export function createWorldLightingRig(
+  scene: THREE.Scene,
+  isSoftwareGl: boolean,
+  theme: LevelTheme,
+): WorldLightingRig {
+  const fog = new THREE.FogExp2(theme.fogColor, theme.fogDensity);
+  scene.fog = fog;
+
+  const hemiLight = new THREE.HemisphereLight(
+    theme.hemiSkyColor,
+    theme.hemiGroundColor,
+    theme.hemiIntensity,
+  );
+  hemiLight.position.set(0, 60, 0);
+  scene.add(hemiLight);
+
+  const eveningSun = new THREE.DirectionalLight(theme.sunLightColor, theme.sunLightIntensity);
+  const sunOffset = new THREE.Vector3(-42, 54, -56);
+  eveningSun.position.copy(sunOffset);
+  eveningSun.target.position.set(0, 10, 0);
+  scene.add(eveningSun.target);
+  if (!isSoftwareGl) {
+    eveningSun.castShadow = true;
+    eveningSun.shadow.mapSize.set(1024, 1024);
+    eveningSun.shadow.camera.near = 6;
+    eveningSun.shadow.camera.far = 215;
+    eveningSun.shadow.camera.left = -64;
+    eveningSun.shadow.camera.right = 64;
+    eveningSun.shadow.camera.top = 64;
+    eveningSun.shadow.camera.bottom = -64;
+    eveningSun.shadow.bias = -0.0005;
+    eveningSun.shadow.normalBias = 0.03;
+  }
+  scene.add(eveningSun);
+
+  const twilightRim = new THREE.DirectionalLight(theme.rimLightColor, theme.rimLightIntensity);
+  twilightRim.position.set(48, 24, 52);
+  scene.add(twilightRim);
+
+  return {
+    hemiLight,
+    eveningSun,
+    twilightRim,
+    sunOffset,
+    fog,
+    lastShadowSnapX: Number.NaN,
+    lastShadowSnapZ: Number.NaN,
+  };
+}
+
+export function applyWorldAtmosphere(
+  scene: THREE.Scene,
+  lights: WorldLightingRig,
+  theme: LevelTheme,
+  skyTexture: THREE.CanvasTexture,
+): void {
+  scene.background = skyTexture;
+  lights.fog.color.setHex(theme.fogColor);
+  lights.fog.density = theme.fogDensity;
+  if (scene.fog !== lights.fog) {
+    scene.fog = lights.fog;
+  }
+
+  lights.hemiLight.color.setHex(theme.hemiSkyColor);
+  lights.hemiLight.groundColor.setHex(theme.hemiGroundColor);
+  lights.hemiLight.intensity = theme.hemiIntensity;
+
+  lights.eveningSun.color.setHex(theme.sunLightColor);
+  lights.eveningSun.intensity = theme.sunLightIntensity;
+
+  lights.twilightRim.color.setHex(theme.rimLightColor);
+  lights.twilightRim.intensity = theme.rimLightIntensity;
+
+  lights.lastShadowSnapX = Number.NaN;
+  lights.lastShadowSnapZ = Number.NaN;
+}
+
 export interface BuiltWorld {
   worldRoot: THREE.Group;
+  skyTexture: THREE.CanvasTexture;
   platforms: RuntimePlatform[];
   rotators: RuntimeRotator[];
   checkpoints: RuntimeCheckpoint[];
@@ -1096,6 +1184,7 @@ export function buildHorrorObbyWorld(
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
   level: LevelDefinition = LEVELS[0],
+  sharedLights?: WorldLightingRig,
 ): BuiltWorld {
   const disposables: Array<{ dispose: () => void }> = [];
   const solidColliders: SolidCollider[] = [];
@@ -1106,42 +1195,14 @@ export function buildHorrorObbyWorld(
   const waterConfig = level.waterConfig;
 
   // === 1. LEVEL-THEMED ATMOSPHERE SKY & FOG ===
-  const levelSkyTex = createLevelSkyTexture(theme);
+  const levelSkyTex = createLevelSkyTexture(theme, isSoftwareGl);
   disposables.push(levelSkyTex);
-  scene.background = levelSkyTex;
-  scene.fog = new THREE.FogExp2(theme.fogColor, theme.fogDensity);
 
   // === 2. LEVEL-THEMED LIGHTING RIG ===
-  const hemiLight = new THREE.HemisphereLight(
-    theme.hemiSkyColor,
-    theme.hemiGroundColor,
-    theme.hemiIntensity,
-  );
-  hemiLight.position.set(0, 60, 0);
-  worldRoot.add(hemiLight);
-
-  const eveningSun = new THREE.DirectionalLight(theme.sunLightColor, theme.sunLightIntensity);
-  const sunOffset = new THREE.Vector3(-42, 54, -56);
-  eveningSun.position.copy(sunOffset);
-  eveningSun.target.position.set(0, 10, 0);
-  worldRoot.add(eveningSun.target);
-  if (!isSoftwareGl) {
-    eveningSun.castShadow = true;
-    eveningSun.shadow.mapSize.set(1024, 1024);
-    eveningSun.shadow.camera.near = 6;
-    eveningSun.shadow.camera.far = 215;
-    eveningSun.shadow.camera.left = -64;
-    eveningSun.shadow.camera.right = 64;
-    eveningSun.shadow.camera.top = 64;
-    eveningSun.shadow.camera.bottom = -64;
-    eveningSun.shadow.bias = -0.0005;
-    eveningSun.shadow.normalBias = 0.03;
-  }
-  worldRoot.add(eveningSun);
-
-  const twilightRim = new THREE.DirectionalLight(theme.rimLightColor, theme.rimLightIntensity);
-  twilightRim.position.set(48, 24, 52);
-  worldRoot.add(twilightRim);
+  const activeLights = sharedLights ?? createWorldLightingRig(scene, isSoftwareGl, theme);
+  applyWorldAtmosphere(scene, activeLights, theme, levelSkyTex);
+  const eveningSun = activeLights.eveningSun;
+  const sunOffset = activeLights.sunOffset;
 
   // === 3. SHARED FAST LEVEL-THEMED MATERIALS ===
   const stoneMat = new THREE.MeshLambertMaterial({
@@ -1474,15 +1535,13 @@ export function buildHorrorObbyWorld(
   }
 
   // Keep directional shadow frustum centered near the player across the huge 8X arena
-  let lastShadowSnapX = Number.NaN;
-  let lastShadowSnapZ = Number.NaN;
   const updateShadowFocus = (x: number, z: number) => {
     if (!eveningSun.castShadow) return;
     const snapX = Math.round(x / 4) * 4;
     const snapZ = Math.round(z / 4) * 4;
-    if (snapX === lastShadowSnapX && snapZ === lastShadowSnapZ) return;
-    lastShadowSnapX = snapX;
-    lastShadowSnapZ = snapZ;
+    if (snapX === activeLights.lastShadowSnapX && snapZ === activeLights.lastShadowSnapZ) return;
+    activeLights.lastShadowSnapX = snapX;
+    activeLights.lastShadowSnapZ = snapZ;
     eveningSun.target.position.set(snapX, 12, snapZ);
     eveningSun.position.set(snapX + sunOffset.x, sunOffset.y, snapZ + sunOffset.z);
   };
@@ -1568,6 +1627,7 @@ export function buildHorrorObbyWorld(
 
   return {
     worldRoot,
+    skyTexture: levelSkyTex,
     platforms,
     rotators,
     checkpoints,

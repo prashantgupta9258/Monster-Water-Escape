@@ -196,10 +196,21 @@ export default function App() {
     }
   }, [isPortraitBlocked]);
 
+  const levelSwitchRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimationFrame(levelSwitchRafRef.current);
+    };
+  }, []);
+
   const handleSelectLevel = useCallback((index: number) => {
     const safeIdx = Math.max(0, Math.min(LEVELS.length - 1, index));
     setSelectedLevelIndex(safeIdx);
-    engineRef.current?.setLevel(safeIdx);
+    cancelAnimationFrame(levelSwitchRafRef.current);
+    levelSwitchRafRef.current = requestAnimationFrame(() => {
+      engineRef.current?.setLevel(safeIdx);
+    });
   }, []);
 
   const startGame = useCallback(() => {
@@ -208,12 +219,14 @@ export default function App() {
       return;
     }
     requestLandscapeLock();
+    cancelAnimationFrame(levelSwitchRafRef.current);
+    engineRef.current?.setLevel(selectedLevelIndex);
     setVictorySummary(null);
     setGameOverSummary(null);
     engineRef.current?.resetCourse();
     setScreen('playing');
     engineRef.current?.setScreen('playing');
-  }, [requestLandscapeLock]);
+  }, [requestLandscapeLock, selectedLevelIndex]);
 
   const startNextLevel = useCallback(() => {
     if (portraitBlockedRef.current) {

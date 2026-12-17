@@ -447,9 +447,10 @@ export function createLevelSkyTexture(theme?: {
   sunColor: string;
   sunGlowRgba: [string, string, string];
   starAlpha: number;
-}): THREE.CanvasTexture {
-  const width = 1024;
-  const height = 512;
+}, lowPower = false): THREE.CanvasTexture {
+  const width = lowPower ? 512 : 768;
+  const height = lowPower ? 256 : 384;
+  const scale = width / 1024;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -476,12 +477,13 @@ export function createLevelSkyTexture(theme?: {
   const warmCloud = theme?.cloudWarmRgba ?? 'rgba(246, 184, 132, 0.26)';
   const coolCloud = theme?.cloudCoolRgba ?? 'rgba(148, 122, 146, 0.22)';
 
-  for (let i = 0; i < 42; i++) {
+  const cloudCount = lowPower ? 14 : 20;
+  for (let i = 0; i < cloudCount; i++) {
     const cx = rand() * width;
     const cy = height * (0.16 + rand() * 0.28);
-    const rx = 50 + rand() * 140;
-    const ry = 10 + rand() * 24;
-    const cloudGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
+    const rx = (65 + rand() * 145) * scale;
+    const ry = (12 + rand() * 24) * scale;
+    const cloudGrad = ctx.createRadialGradient(cx, cy, 3 * scale, cx, cy, rx);
     const warm = cy > height * 0.32;
     cloudGrad.addColorStop(0, warm ? warmCloud : coolCloud);
     cloudGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -498,33 +500,34 @@ export function createLevelSkyTexture(theme?: {
   // Sun or Moon glow near the horizon
   const sunX = width * 0.5;
   const sunY = height * (theme && theme.starAlpha > 0.5 ? 0.32 : 0.455);
+  const haloR = 190 * scale;
   const glow = theme?.sunGlowRgba ?? [
     'rgba(255, 244, 214, 0.96)',
     'rgba(255, 198, 130, 0.65)',
     'rgba(226, 132, 82, 0.26)',
   ];
-  const sunHalo = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 190);
+  const sunHalo = ctx.createRadialGradient(sunX, sunY, 10 * scale, sunX, sunY, haloR);
   sunHalo.addColorStop(0, glow[0]);
   sunHalo.addColorStop(0.16, glow[1]);
   sunHalo.addColorStop(0.45, glow[2]);
   sunHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = sunHalo;
   ctx.beginPath();
-  ctx.arc(sunX, sunY, 190, 0, Math.PI * 2);
+  ctx.arc(sunX, sunY, haloR, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = theme?.sunColor ?? '#fff5dc';
   ctx.beginPath();
-  ctx.arc(sunX, sunY, 22, 0, Math.PI * 2);
+  ctx.arc(sunX, sunY, 22 * scale, 0, Math.PI * 2);
   ctx.fill();
 
   const starMult = theme?.starAlpha ?? 0.3;
   if (starMult > 0.02) {
-    const count = Math.round(65 + starMult * 120);
+    const count = Math.round(45 + starMult * 85);
     for (let i = 0; i < count; i++) {
       const sx = rand() * width;
       const sy = rand() * (height * 0.34);
-      const r = 0.6 + rand() * 1.25;
+      const r = (0.7 + rand() * 1.25) * Math.max(0.65, scale);
       ctx.fillStyle = `rgba(255, 246, 232, ${Math.min(0.92, starMult * (0.35 + rand() * 0.65))})`;
       ctx.beginPath();
       ctx.arc(sx, sy, r, 0, Math.PI * 2);

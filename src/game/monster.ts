@@ -946,9 +946,9 @@ export class WaterMonster {
   private readonly obstacleGrid = new Map<number, WaterObstacle[]>();
   private obstacleQueryStamp = 0;
   private readonly callbacks: MonsterCallbacks;
-  private readonly preferredSpawn: [number, number];
-  private readonly speedScale: number;
-  private readonly waterConfig: WaterZoneConfig;
+  private preferredSpawn: [number, number];
+  private speedScale: number;
+  private waterConfig: WaterZoneConfig;
 
   constructor(
     platforms: RuntimePlatform[],
@@ -973,6 +973,50 @@ export class WaterMonster {
     );
     this.position.copy(startPos);
     this.rig.root.position.copy(this.position);
+    this.pickNewWanderTarget();
+  }
+
+  /**
+   * Rebinds an existing monster rig to a newly selected level without rebuilding
+   * meshes, geometries, materials, or textures (eliminates level-switch lag).
+   */
+  public rebindCourse(
+    platforms: RuntimePlatform[],
+    solidColliders: SolidCollider[],
+    preferredSpawn: [number, number],
+    speedScale: number,
+    waterConfig: WaterZoneConfig,
+  ): void {
+    this.preferredSpawn = preferredSpawn;
+    this.speedScale = speedScale;
+    this.waterConfig = waterConfig;
+    this.waterObstacles.length = 0;
+    this.obstacleGrid.clear();
+    this.obstacleQueryStamp = 0;
+    this.buildWaterObstacles(platforms, solidColliders);
+
+    this.state = MonsterState.WANDER;
+    this.safeCooldownTimer = 0;
+    this.attackTimer = 0;
+    this.resetTimer = 0;
+    this.attackCompleteFired = false;
+    this.arrivedAtSplash = false;
+    this.currentSpeed = 0;
+    this.runBlend = 0;
+    this.stuckTimer = 0;
+    this.yaw = 0;
+
+    const startPos = this.findOpenWaterPoint(
+      this.preferredSpawn[0],
+      this.preferredSpawn[1],
+      0,
+      130,
+      28,
+    );
+    this.position.copy(startPos);
+    this.rig.root.position.copy(this.position);
+    this.rig.root.rotation.y = 0;
+    this.rig.root.visible = true;
     this.pickNewWanderTarget();
   }
 

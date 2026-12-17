@@ -17,7 +17,21 @@ import {
   RuntimePlatform,
   VictorySummary,
 } from './types';
-import { buildHorrorObbyWorld, BuiltWorld } from './worldBuilder';
+import {
+  applyWorldAtmosphere,
+  buildHorrorObbyWorld,
+  BuiltWorld,
+  createWorldLightingRig,
+  WorldLightingRig,
+} from './worldBuilder';
+
+interface CachedLevelWorld {
+  world: BuiltWorld;
+  staticPlatforms: RuntimePlatform[];
+  movingPlatforms: RuntimePlatform[];
+  staticPlatformGrid: Map<number, number[]>;
+  staticPlatformStamps: Uint32Array;
+}
 
 const PLAYER_RADIUS = 0.44;
 const PLAYER_HEIGHT = 1.85;
@@ -92,9 +106,12 @@ export class MonsterWaterEscapeEngine {
   private textures: ProceduralTextureSet;
   private levelIndex: number;
   private currentLevel: LevelDefinition;
+  private worldLights: WorldLightingRig;
+  private readonly worldCache = new Map<number, CachedLevelWorld>();
   private world: BuiltWorld;
   private playerRig: PlayerRig;
   private monsters: WaterMonster[] = [];
+  private readonly monsterPool: WaterMonster[] = [];
   private catchingMonster: WaterMonster | null = null;
   private lastChaseBannerTime = -10;
   private lastCooldownBannerTime = -10;
@@ -110,10 +127,10 @@ export class MonsterWaterEscapeEngine {
   private frameCounter = 0;
 
   // Spatial hash grid for O(1) static platform lookup (~4-8 tests vs 796/frame)
-  private readonly staticPlatforms: RuntimePlatform[] = [];
-  private readonly movingPlatforms: RuntimePlatform[] = [];
-  private readonly staticPlatformGrid = new Map<number, number[]>();
-  private staticPlatformStamps = new Uint32Array(0);
+  private staticPlatforms: RuntimePlatform[] = [];
+  private movingPlatforms: RuntimePlatform[] = [];
+  private staticPlatformGrid = new Map<number, number[]>();
+  private staticPlatformStamps: Uint32Array<ArrayBufferLike> = new Uint32Array(0);
   private platformQueryStamp = 0;
 
   private onHudUpdate: (snapshot: HudSnapshot) => void;
@@ -324,13 +341,17 @@ export class MonsterWaterEscapeEngine {
     this.textures = createProceduralTextures(
       lowPowerGpu ? 1 : Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
     );
-    this.world = buildHorrorObbyWorld(
+    this.worldLights = createWorldLightingRig(
       this.scene,
-      this.textures,
       lowPowerGpu,
-      this.currentLevel,
+      this.currentLevel.theme,
     );
-    this.buildPlatformSpatialGrid();
+    const initialCached = this.acquireLevelWorld(this.levelIndex, this.currentLevel);
+    this.world = initialCached.world;
+    this.staticPlatforms = initialCached.staticPlatforms;
+    this.movingPlatforms = initialCached.movingPlatforms;
+    this.staticPlatformGrid = initialCached.staticPlatformGrid;
+    this.staticPlatformStamps = initialCached.staticPlatformStamps;
 
     this.playerRig = createPlayerRig();
     this.playerRig.root.position.copy(this.playerPos);
@@ -339,7 +360,7 @@ export class MonsterWaterEscapeEngine {
     this.scene.add(this.playerRig.root);
     this.groundedPlatform = this.findPlatformById(this.activeSpawnPlatformId);
 
-    this.spawnMonstersForCurrentLevel();
+    this.syncMonstersForCurrentLevel();
 
     // Expanding deep-water splash ring effect
     this.splashRing = new THREE.Mesh(
@@ -410,83 +431,157 @@ export class MonsterWaterEscapeEngine {
     return startPlat?.id ?? 'start_platform';
   }
 
-  private spawnMonstersForCurrentLevel(): void {
+  private createMonsterInstance(zone: { preferredPos: [number, number]; speedScale: number }): WaterMonster {
+    const monsterInstance = new WaterMonster(
+      this.world.platforms,
+      this.world.solidColliders,
+      {
+        onChaseStarted: () => {
+          if (this.screen !== 'playing') return;
+          if (this.elapsed - this.lastChaseBannerTime > 2.0) {
+            this.lastChaseBannerTime = this.elapsed;
+            this.audio.playMonsterChaseWarning();
+          }
+        },
+        onSafeCooldownStarted: () => {
+          if (this.screen !== 'playing') return;
+          if (this.elapsed - this.lastCooldownBannerTime > 2.0) {
+            this.lastCooldownBannerTime = this.elapsed;
+            this.emitHud(true);
+          }
+        },
+        onCooldownFinished: () => {
+          if (this.screen !== 'playing') return;
+          this.emitHud(true);
+        },
+        onPlayerCaught: () => {
+          if (this.playerCaught || this.screen !== 'playing') return;
+          this.playerCaught = true;
+          this.catchingMonster = monsterInstance;
+          this.catchesCount += 1;
+          this.lives = Math.max(0, this.lives - 1);
+          this.playerVel.set(0, 0, 0);
+          this.heldKeys.clear();
+          this.joystickVec.set(0, 0);
+          this.virtualJumpHeld = false;
+          this.shakeIntensity = 0.65;
+          this.audio.playMonsterAttack();
+          this.bannerMessage = null;
+          this.bannerTimer = 0;
+          for (let j = 0; j < this.monsters.length; j++) {
+            if (this.monsters[j] !== monsterInstance) {
+              this.monsters[j].calmForVictory();
+            }
+          }
+          this.emitHud();
+        },
+        onAttackComplete: () => {
+          if (this.screen !== 'playing') return;
+          this.playerCaught = false;
+          this.catchingMonster = null;
+          if (this.lives <= 0) {
+            this.triggerGameOver('lives');
+            return;
+          }
+          this.respawnAtActiveCheckpoint(true);
+          for (let j = 0; j < this.monsters.length; j++) {
+            this.monsters[j].triggerReset(this.activeSpawnPos);
+          }
+          this.emitHud();
+        },
+        onMonsterStep: (proximity, isChasing) => {
+          if (this.screen === 'playing' && proximity > 0.05) {
+            this.audio.playMonsterStep(proximity, isChasing);
+          }
+        },
+      },
+      {
+        preferredSpawn: zone.preferredPos,
+        speedScale: zone.speedScale,
+        lowPowerGpu: this.lowPowerGpu,
+        waterConfig: this.currentLevel.waterConfig,
+      },
+    );
+    return monsterInstance;
+  }
+
+  private syncMonstersForCurrentLevel(): void {
     const spawns = this.currentLevel.monsterSpawns;
+    const platforms = this.world.platforms;
+    const colliders = this.world.solidColliders;
+    const waterCfg = this.currentLevel.waterConfig;
+
+    // Pool excess monsters if switching from a 5-monster map to a 4-monster map
+    while (this.monsters.length > spawns.length) {
+      const extra = this.monsters.pop()!;
+      this.scene.remove(extra.rig.root);
+      this.monsterPool.push(extra);
+    }
+
     for (let i = 0; i < spawns.length; i++) {
       const zone = spawns[i];
-      const monsterInstance = new WaterMonster(
-        this.world.platforms,
-        this.world.solidColliders,
-        {
-          onChaseStarted: () => {
-            if (this.screen !== 'playing') return;
-            if (this.elapsed - this.lastChaseBannerTime > 2.0) {
-              this.lastChaseBannerTime = this.elapsed;
-              this.audio.playMonsterChaseWarning();
-            }
-          },
-          onSafeCooldownStarted: () => {
-            if (this.screen !== 'playing') return;
-            if (this.elapsed - this.lastCooldownBannerTime > 2.0) {
-              this.lastCooldownBannerTime = this.elapsed;
-              this.emitHud(true);
-            }
-          },
-          onCooldownFinished: () => {
-            if (this.screen !== 'playing') return;
-            this.emitHud(true);
-          },
-          onPlayerCaught: () => {
-            if (this.playerCaught || this.screen !== 'playing') return;
-            this.playerCaught = true;
-            this.catchingMonster = monsterInstance;
-            this.catchesCount += 1;
-            this.lives = Math.max(0, this.lives - 1);
-            this.playerVel.set(0, 0, 0);
-            this.heldKeys.clear();
-            this.joystickVec.set(0, 0);
-            this.virtualJumpHeld = false;
-            this.shakeIntensity = 0.65;
-            this.audio.playMonsterAttack();
-            this.bannerMessage = null;
-            this.bannerTimer = 0;
-            for (let j = 0; j < this.monsters.length; j++) {
-              if (this.monsters[j] !== monsterInstance) {
-                this.monsters[j].calmForVictory();
-              }
-            }
-            this.emitHud();
-          },
-          onAttackComplete: () => {
-            if (this.screen !== 'playing') return;
-            this.playerCaught = false;
-            this.catchingMonster = null;
-            if (this.lives <= 0) {
-              this.triggerGameOver('lives');
-              return;
-            }
-            this.respawnAtActiveCheckpoint(true);
-            for (let j = 0; j < this.monsters.length; j++) {
-              this.monsters[j].triggerReset(this.activeSpawnPos);
-            }
-            this.emitHud();
-          },
-          onMonsterStep: (proximity, isChasing) => {
-            if (this.screen === 'playing' && proximity > 0.05) {
-              this.audio.playMonsterStep(proximity, isChasing);
-            }
-          },
-        },
-        {
-          preferredSpawn: zone.preferredPos,
-          speedScale: zone.speedScale,
-          lowPowerGpu: this.lowPowerGpu,
-          waterConfig: this.currentLevel.waterConfig,
-        },
-      );
-      this.monsters.push(monsterInstance);
-      this.scene.add(monsterInstance.rig.root);
+      if (i < this.monsters.length) {
+        this.monsters[i].rebindCourse(
+          platforms,
+          colliders,
+          zone.preferredPos,
+          zone.speedScale,
+          waterCfg,
+        );
+      } else if (this.monsterPool.length > 0) {
+        const pooled = this.monsterPool.pop()!;
+        pooled.rebindCourse(
+          platforms,
+          colliders,
+          zone.preferredPos,
+          zone.speedScale,
+          waterCfg,
+        );
+        this.monsters.push(pooled);
+        this.scene.add(pooled.rig.root);
+      } else {
+        const created = this.createMonsterInstance(zone);
+        this.monsters.push(created);
+        this.scene.add(created.rig.root);
+      }
     }
+    this.catchingMonster = null;
+  }
+
+  private acquireLevelWorld(levelIdx: number, level: LevelDefinition): CachedLevelWorld {
+    const existing = this.worldCache.get(levelIdx);
+    if (existing) {
+      if (existing.world.worldRoot.parent !== this.scene) {
+        this.scene.add(existing.world.worldRoot);
+      }
+      applyWorldAtmosphere(
+        this.scene,
+        this.worldLights,
+        level.theme,
+        existing.world.skyTexture,
+      );
+      return existing;
+    }
+
+    const built = buildHorrorObbyWorld(
+      this.scene,
+      this.textures,
+      this.lowPowerGpu,
+      level,
+      this.worldLights,
+    );
+    const { staticPlatforms, movingPlatforms, staticPlatformGrid, staticPlatformStamps } =
+      this.buildPlatformSpatialGrid(built.platforms);
+
+    const entry: CachedLevelWorld = {
+      world: built,
+      staticPlatforms,
+      movingPlatforms,
+      staticPlatformGrid,
+      staticPlatformStamps,
+    };
+    this.worldCache.set(levelIdx, entry);
+    return entry;
   }
 
   public getLevelIndex(): number {
@@ -497,32 +592,24 @@ export class MonsterWaterEscapeEngine {
     const clamped = THREE.MathUtils.clamp(nextIndex, 0, LEVELS.length - 1);
     if (!force && clamped === this.levelIndex) return;
 
+    const prevWorld = this.world;
+    if (prevWorld && prevWorld.worldRoot.parent === this.scene) {
+      this.scene.remove(prevWorld.worldRoot);
+    }
+
     this.levelIndex = clamped;
     this.currentLevel = LEVELS[clamped];
 
-    for (let i = 0; i < this.monsters.length; i++) {
-      this.scene.remove(this.monsters[i].rig.root);
-      this.monsters[i].dispose();
-    }
-    this.monsters = [];
-    this.catchingMonster = null;
-
-    this.world.dispose();
-
-    this.staticPlatforms.length = 0;
-    this.movingPlatforms.length = 0;
-    this.staticPlatformGrid.clear();
+    const cached = this.acquireLevelWorld(clamped, this.currentLevel);
+    this.world = cached.world;
+    this.staticPlatforms = cached.staticPlatforms;
+    this.movingPlatforms = cached.movingPlatforms;
+    this.staticPlatformGrid = cached.staticPlatformGrid;
+    this.staticPlatformStamps = cached.staticPlatformStamps;
     this.platformQueryStamp = 0;
     this.groundedPlatform = null;
 
-    this.world = buildHorrorObbyWorld(
-      this.scene,
-      this.textures,
-      this.lowPowerGpu,
-      this.currentLevel,
-    );
-    this.buildPlatformSpatialGrid();
-    this.spawnMonstersForCurrentLevel();
+    this.syncMonstersForCurrentLevel();
 
     this.splashRing.position.y = this.currentLevel.waterConfig.surfaceY + 0.08;
     (this.splashRing.material as THREE.MeshBasicMaterial).color.setHex(
@@ -539,23 +626,32 @@ export class MonsterWaterEscapeEngine {
         this.currentLevel.startSpawn.position[2],
       );
     }
-
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+    if (this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
     }
+
     this.emitHud(true);
   }
 
-  private buildPlatformSpatialGrid(): void {
+  private buildPlatformSpatialGrid(platforms: RuntimePlatform[]): {
+    staticPlatforms: RuntimePlatform[];
+    movingPlatforms: RuntimePlatform[];
+    staticPlatformGrid: Map<number, number[]>;
+    staticPlatformStamps: Uint32Array;
+  } {
     const CELL = 16;
-    for (let i = 0; i < this.world.platforms.length; i++) {
-      const p = this.world.platforms[i];
+    const staticPlatforms: RuntimePlatform[] = [];
+    const movingPlatforms: RuntimePlatform[] = [];
+    const staticPlatformGrid = new Map<number, number[]>();
+
+    for (let i = 0; i < platforms.length; i++) {
+      const p = platforms[i];
       if (p.def.moving) {
-        this.movingPlatforms.push(p);
+        movingPlatforms.push(p);
         continue;
       }
-      const idx = this.staticPlatforms.length;
-      this.staticPlatforms.push(p);
+      const idx = staticPlatforms.length;
+      staticPlatforms.push(p);
 
       const extX = p.def.shape === 'box' ? p.halfWidth : p.radius;
       const extZ = p.def.shape === 'box' ? p.halfDepth : p.radius;
@@ -567,16 +663,21 @@ export class MonsterWaterEscapeEngine {
       for (let cx = minCx; cx <= maxCx; cx++) {
         for (let cz = minCz; cz <= maxCz; cz++) {
           const key = ((cx + 512) << 12) | (cz + 512);
-          let bucket = this.staticPlatformGrid.get(key);
+          let bucket = staticPlatformGrid.get(key);
           if (!bucket) {
             bucket = [];
-            this.staticPlatformGrid.set(key, bucket);
+            staticPlatformGrid.set(key, bucket);
           }
           bucket.push(idx);
         }
       }
     }
-    this.staticPlatformStamps = new Uint32Array(this.staticPlatforms.length);
+    return {
+      staticPlatforms,
+      movingPlatforms,
+      staticPlatformGrid,
+      staticPlatformStamps: new Uint32Array(staticPlatforms.length),
+    };
   }
 
   private findPlatformById(id: string): RuntimePlatform | null {
@@ -2251,7 +2352,15 @@ export class MonsterWaterEscapeEngine {
     for (let i = 0; i < this.monsters.length; i++) {
       this.monsters[i].dispose();
     }
-    this.world.dispose();
+    for (let i = 0; i < this.monsterPool.length; i++) {
+      this.monsterPool[i].dispose();
+    }
+    this.monsterPool.length = 0;
+
+    for (const cached of this.worldCache.values()) {
+      cached.world.dispose();
+    }
+    this.worldCache.clear();
     this.playerRig.dispose();
     this.textures.dispose();
     this.audio.dispose();
