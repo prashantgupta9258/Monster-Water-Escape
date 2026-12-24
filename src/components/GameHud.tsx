@@ -7,8 +7,6 @@ import {
   Heart,
   Pause,
   RotateCcw,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { HudSnapshot, MonsterState } from '../game/types';
 
@@ -16,11 +14,9 @@ interface GameHudProps {
   hud: HudSnapshot;
   dockCollapsed: boolean;
   showJoystick: boolean;
-  muted: boolean;
   onToggleDock: () => void;
   onRespawn: () => void;
   onToggleJoystick: () => void;
-  onToggleMute: () => void;
   onPause: () => void;
 }
 
@@ -35,11 +31,9 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
   hud,
   dockCollapsed,
   showJoystick,
-  muted,
   onToggleDock,
   onRespawn,
   onToggleJoystick,
-  onToggleMute,
   onPause,
 }) => {
   const bannerStyle =
@@ -72,7 +66,7 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
             {hud.levelName}
           </span>
           <span aria-hidden="true" className="text-slate-500">·</span>
-          {/* 3 Lives Indicator */}
+          {/* Player Lives Indicator */}
           <div
             className="flex items-center gap-1"
             aria-label={`Lives remaining: ${hud.lives} of ${hud.maxLives}`}
@@ -210,17 +204,6 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           >
             <Gamepad2 className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Joystick</span>
-          </button>
-
-          {/* Sound Toggle */}
-          <button
-            type="button"
-            onClick={onToggleMute}
-            title={muted ? 'Unmute audio' : 'Mute audio'}
-            className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 hover:text-white whitespace-nowrap shrink-0 lg:px-2.5"
-          >
-            {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
-            <span className="hidden xl:inline">{muted ? 'Muted' : 'Sound'}</span>
           </button>
 
           {/* Pause */}

@@ -41,7 +41,7 @@ const JUMP_VELOCITY = 11.6;
 const GRAVITY = 28.5;
 const COYOTE_TIME = 0.13;
 const JUMP_BUFFER_TIME = 0.13;
-export const MAX_PLAYER_LIVES = 3;
+export const MAX_PLAYER_LIVES = 5;
 export const GAME_TIME_LIMIT_SECONDS = 600; // 10 minutes
 
 // Pre-allocated math scratch objects (zero per-frame GC allocations)

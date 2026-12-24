@@ -8,13 +8,10 @@ import {
   RotateCcw,
   Skull,
   Trophy,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { GameHud } from './components/GameHud';
 import { LandscapeGuard, useLandscapeEnforcement } from './components/LandscapeGuard';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { VirtualControls } from './components/VirtualControls';
 import {
   GAME_TIME_LIMIT_SECONDS,
@@ -85,7 +82,6 @@ export default function App() {
   const [gameOverSummary, setGameOverSummary] = useState<GameOverSummary | null>(null);
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [showJoystick, setShowJoystick] = useState(true);
-  const [muted, setMuted] = useState(false);
   const { isPortraitBlocked, requestLandscapeLock } = useLandscapeEnforcement();
   const selectedLevel = LEVELS[selectedLevelIndex] ?? LEVELS[0];
   const [viewportBox, setViewportBox] = useState<{
@@ -300,14 +296,6 @@ export default function App() {
     engineRef.current?.respawnAtActiveCheckpoint();
   }, []);
 
-  const handleToggleMute = useCallback(() => {
-    setMuted((prev) => {
-      const next = !prev;
-      engineRef.current?.setMuted(next);
-      return next;
-    });
-  }, []);
-
   const handleJoystickMove = useCallback((x: number, y: number) => {
     engineRef.current?.setJoystickInput(x, y);
   }, []);
@@ -413,7 +401,7 @@ export default function App() {
             </svg>
 
             <p className="mt-1 text-xs font-medium text-amber-50 drop-shadow-[0_1px_5px_rgba(0,0,0,0.92)] md:mt-2 md:text-sm">
-              3 Lives · 10 Min Limit · {selectedLevel.monsterSpawns.length} Monsters · {selectedLevel.checkpoints.length} Checkpoints · {selectedLevel.mapType}
+              {MAX_PLAYER_LIVES} Lives · 10 Min Limit · {selectedLevel.monsterSpawns.length} Monsters · {selectedLevel.checkpoints.length} Checkpoints · {selectedLevel.mapType}
             </p>
           </div>
 
@@ -478,18 +466,6 @@ export default function App() {
                 <Play className="h-4 w-4 fill-current" />
                 <span>Play Level {selectedLevel.id}</span>
               </button>
-
-              <PWAInstallButton />
-
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                title={muted ? 'Unmute audio' : 'Mute audio'}
-                className="flex items-center justify-center rounded-xl border border-slate-400/25 bg-[#081224]/90 p-2.5 text-slate-200 shadow-lg transition-colors hover:bg-slate-800/80 hover:text-white md:p-3"
-              >
-                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-              </button>
             </div>
 
             <p className="text-center text-[11px] tracking-wide text-slate-300/90 md:text-xs">
@@ -506,11 +482,9 @@ export default function App() {
             hud={hud}
             dockCollapsed={dockCollapsed}
             showJoystick={showJoystick}
-            muted={muted}
             onToggleDock={() => setDockCollapsed((prev) => !prev)}
             onRespawn={handleRespawn}
             onToggleJoystick={() => setShowJoystick((prev) => !prev)}
-            onToggleMute={handleToggleMute}
             onPause={pauseGame}
           />
           <VirtualControls
@@ -554,8 +528,6 @@ export default function App() {
                 <RotateCcw className="h-4 w-4" />
                 <span>Restart Course</span>
               </button>
-
-              <PWAInstallButton variant="modal" />
 
               <button
                 type="button"
@@ -674,13 +646,13 @@ export default function App() {
               LEVEL {gameOverSummary?.levelId ?? hud.levelId} · {gameOverSummary?.levelName ?? hud.levelName} ·{' '}
               {gameOverSummary?.reason === 'time'
                 ? '10 MINUTE LIMIT REACHED'
-                : 'ALL 3 LIVES LOST'}
+                : `ALL ${gameOverSummary?.maxLives ?? hud.maxLives} LIVES LOST`}
             </p>
 
             <p className="mt-2 text-sm text-slate-200">
               {gameOverSummary?.reason === 'time'
                 ? 'You ran out of time before reaching the escape portal.'
-                : 'The water monsters caught you 3 times. Try again from the start.'}
+                : `The water monsters caught you ${gameOverSummary?.maxLives ?? hud.maxLives} times. Try again from the start.`}
             </p>
 
             {/* Run Summary Metadata */}
