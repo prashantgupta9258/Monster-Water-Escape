@@ -38,6 +38,8 @@ const PLAYER_HEIGHT = 1.85;
 const MOVE_SPEED = 8.8;
 const WATER_MOVE_SPEED = 5.0;
 const JUMP_VELOCITY = 11.6;
+const DOUBLE_JUMP_VELOCITY = JUMP_VELOCITY * 0.96;
+const MAX_AIR_JUMPS = 1;
 const GRAVITY = 28.5;
 const COYOTE_TIME = 0.13;
 const JUMP_BUFFER_TIME = 0.13;
@@ -163,6 +165,7 @@ export class MonsterWaterEscapeEngine {
   private virtualJumpHeld = false;
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
+  private airJumpsRemaining = MAX_AIR_JUMPS;
   private squashY = 1.0;
   private footstepAccum = 0;
 
@@ -844,6 +847,7 @@ export class MonsterWaterEscapeEngine {
     this.groundedPlatform = spawnPlatform;
     this.coyoteTimer = COYOTE_TIME;
     this.jumpBufferTimer = 0;
+    this.airJumpsRemaining = MAX_AIR_JUMPS;
     this.squashY = 1.0;
 
     this.resolveSolidColliders();
@@ -1468,6 +1472,7 @@ export class MonsterWaterEscapeEngine {
         this.ladderCooldown = 0.45;
         this.grounded = true;
         this.inWater = false;
+        this.airJumpsRemaining = MAX_AIR_JUMPS;
         this.squashY = 0.86;
         this.audio.playLand(0.9);
         this.emitHud(true);
@@ -1506,9 +1511,10 @@ export class MonsterWaterEscapeEngine {
       this.playerYaw += diff * (1 - Math.exp(-14 * dt));
     }
 
-    // 4. Jump buffering + coyote time
+    // 4. Jump buffering + coyote time + mid-air double jump
     if (this.grounded || this.inWater) {
       this.coyoteTimer = COYOTE_TIME;
+      this.airJumpsRemaining = MAX_AIR_JUMPS;
     } else {
       this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
     }
@@ -1517,27 +1523,38 @@ export class MonsterWaterEscapeEngine {
       this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
     }
 
-    if (this.jumpBufferTimer > 0 && this.coyoteTimer > 0) {
-      const jumpingFromWater = this.inWater;
-      this.playerVel.y = jumpingFromWater ? JUMP_VELOCITY * 1.08 : JUMP_VELOCITY;
-      this.grounded = false;
-      this.groundedPlatform = null;
-      this.inWater = false;
-      this.coyoteTimer = 0;
-      this.jumpBufferTimer = 0;
-      this.squashY = 1.22;
-      this.audio.playJump(jumpingFromWater);
+    if (this.jumpBufferTimer > 0) {
+      if (this.coyoteTimer > 0) {
+        const jumpingFromWater = this.inWater;
+        this.playerVel.y = jumpingFromWater ? JUMP_VELOCITY * 1.08 : JUMP_VELOCITY;
+        this.grounded = false;
+        this.groundedPlatform = null;
+        this.inWater = false;
+        this.coyoteTimer = 0;
+        this.jumpBufferTimer = 0;
+        this.airJumpsRemaining = MAX_AIR_JUMPS;
+        this.squashY = 1.22;
+        this.audio.playJump(jumpingFromWater, false);
 
-      if (jumpingFromWater) {
-        this.jumpedFromWater = true;
-        this.wasInWaterRecently = true;
-        this.splashAge = 0;
-        this.splashRing.position.set(
-          this.playerPos.x,
-          this.currentLevel.waterConfig.surfaceY + 0.1,
-          this.playerPos.z,
-        );
-        this.notifyMonstersWaterMovement('jump');
+        if (jumpingFromWater) {
+          this.jumpedFromWater = true;
+          this.wasInWaterRecently = true;
+          this.splashAge = 0;
+          this.splashRing.position.set(
+            this.playerPos.x,
+            this.currentLevel.waterConfig.surfaceY + 0.1,
+            this.playerPos.z,
+          );
+          this.notifyMonstersWaterMovement('jump');
+        }
+      } else if (this.airJumpsRemaining > 0) {
+        this.airJumpsRemaining -= 1;
+        this.playerVel.y = DOUBLE_JUMP_VELOCITY;
+        this.grounded = false;
+        this.groundedPlatform = null;
+        this.jumpBufferTimer = 0;
+        this.squashY = 1.28;
+        this.audio.playJump(false, true);
       }
     }
 
@@ -1612,6 +1629,7 @@ export class MonsterWaterEscapeEngine {
       this.grounded = true;
       this.groundedPlatform = landedPlatform;
       this.inWater = false;
+      this.airJumpsRemaining = MAX_AIR_JUMPS;
       this.jumpedFromWater = false;
       this.wasInWaterRecently = false;
 
@@ -1704,6 +1722,7 @@ export class MonsterWaterEscapeEngine {
     if (!this.grounded && this.playerPos.y <= waterSurfaceY - 0.32) {
       if (!this.inWater) {
         this.inWater = true;
+        this.airJumpsRemaining = MAX_AIR_JUMPS;
         this.jumpedFromWater = false;
         this.wasInWaterRecently = true;
         this.waterMoveRippleTimer = 0;

@@ -469,7 +469,7 @@ export default function App() {
             </div>
 
             <p className="text-center text-[11px] tracking-wide text-slate-300/90 md:text-xs">
-              WASD / Joystick Move · Space Jump · R Respawn · Esc Pause
+              WASD / Joystick Move · Space Double Jump · R Respawn · Esc Pause
             </p>
           </div>
         </div>

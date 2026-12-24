@@ -168,19 +168,21 @@ export class GameAudio {
     }
   }
 
-  /** 2. Jump sound (athletic push-off + upward air whoosh; adds water kick if jumping from water) */
-  public playJump(fromWater = false): void {
+  /** 2. Jump sound (athletic push-off + upward air whoosh; adds water kick or double-jump pitch) */
+  public playJump(fromWater = false, isDoubleJump = false): void {
     if (!this.canPlay() || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
 
     // Upward energetic spring/push-off sweep
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(fromWater ? 145 : 175, now);
-    osc.frequency.exponentialRampToValueAtTime(fromWater ? 390 : 355, now + 0.13);
+    osc.type = isDoubleJump ? 'triangle' : 'sine';
+    const startFreq = fromWater ? 145 : isDoubleJump ? 235 : 175;
+    const endFreq = fromWater ? 390 : isDoubleJump ? 520 : 355;
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(endFreq, now + (isDoubleJump ? 0.14 : 0.13));
 
-    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.setValueAtTime(isDoubleJump ? 0.16 : 0.18, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
 
     osc.connect(gain);
@@ -194,12 +196,15 @@ export class GameAudio {
       src.buffer = this.sharedNoiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(fromWater ? 520 : 620, now);
-      bp.frequency.exponentialRampToValueAtTime(fromWater ? 1650 : 1480, now + 0.13);
-      bp.Q.value = fromWater ? 1.1 : 1.8;
+      bp.frequency.setValueAtTime(fromWater ? 520 : isDoubleJump ? 820 : 620, now);
+      bp.frequency.exponentialRampToValueAtTime(
+        fromWater ? 1650 : isDoubleJump ? 2100 : 1480,
+        now + 0.13,
+      );
+      bp.Q.value = fromWater ? 1.1 : isDoubleJump ? 2.2 : 1.8;
 
       const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(fromWater ? 0.24 : 0.11, now);
+      ng.gain.setValueAtTime(fromWater ? 0.24 : isDoubleJump ? 0.15 : 0.11, now);
       ng.gain.exponentialRampToValueAtTime(0.001, now + (fromWater ? 0.2 : 0.14));
 
       src.connect(bp);
