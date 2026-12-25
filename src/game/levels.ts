@@ -406,11 +406,13 @@ function buildLevel2(): LevelDefinition {
 // ============================================================================
 function buildLevel3(): LevelDefinition {
   const monsterSpawns: MonsterSpawnZone[] = [
-    { id: 'cal_m1', preferredPos: [-48, 72], speedScale: 1.08 },
-    { id: 'cal_m2', preferredPos: [56, 62], speedScale: 1.06 },
-    { id: 'cal_m3', preferredPos: [72, -48], speedScale: 1.1 },
-    { id: 'cal_m4', preferredPos: [-66, -54], speedScale: 1.09 },
-    { id: 'cal_m5', preferredPos: [0, -18], speedScale: 1.05 },
+    { id: 'cal_m1', preferredPos: [-48, 72], speedScale: 1.24 },
+    { id: 'cal_m2', preferredPos: [56, 62], speedScale: 1.22 },
+    { id: 'cal_m3', preferredPos: [72, -48], speedScale: 1.26 },
+    { id: 'cal_m4', preferredPos: [-66, -54], speedScale: 1.25 },
+    { id: 'cal_m5', preferredPos: [0, -18], speedScale: 1.28 },
+    { id: 'cal_m6', preferredPos: [-20, 108], speedScale: 1.24 },
+    { id: 'cal_m7', preferredPos: [52, 12], speedScale: 1.3 },
   ];
 
   const columns: PoolroomColumnDef[] = [
@@ -438,69 +440,90 @@ function buildLevel3(): LevelDefinition {
 
   // Counter-Clockwise Crater Ring -> Central Caldera Spire Portal at [0, 38.2, 0]!
   const platforms: PlatformDef[] = [
-    // SECTION 1: SOUTH CALDERA RIM -> SOUTHWEST BASALT STEPS
+    // SECTION 1: SOUTH CALDERA RIM -> PRECISION BASALT STEPS
     { id: 'cal_start', kind: 'start', shape: 'box', position: [0, 1.1, 134], size: [10.0, 1.4, 8.0], tileTone: 'cream', hasLanterns: true },
-    { id: 'cal_s1_1', kind: 'stone', shape: 'box', position: [-4.0, 1.6, 124.2], size: [3.2, 1.2, 3.2], tileTone: 'warm' },
-    { id: 'cal_s1_2', kind: 'stone', shape: 'box', position: [-10.4, 2.2, 117.6], size: [3.0, 1.2, 3.0], tileTone: 'cream' },
-    { id: 'cal_s1_3', kind: 'stone', shape: 'box', position: [-17.0, 2.9, 111.0], size: [2.8, 1.2, 2.8], tileTone: 'warm' },
-    { id: 'cal_s1_4', kind: 'stone', shape: 'box', position: [-23.4, 3.6, 104.0], size: [2.8, 1.2, 2.8], tileTone: 'cream' },
-    { id: 'cal_s1_mov1', kind: 'moving', shape: 'box', position: [-29.0, 4.4, 95.6], size: [3.2, 0.72, 3.2], moving: { axis: 'x', amplitude: 3.5, speed: 1.5, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
+    { id: 'cal_s1_1', kind: 'stone', shape: 'box', position: [-3.8, 1.6, 125.6], size: [2.6, 1.2, 2.6], tileTone: 'warm' },
+    { id: 'cal_s1_2', kind: 'stone', shape: 'box', position: [-8.6, 2.2, 120.4], size: [2.5, 1.2, 2.5], tileTone: 'cream' },
+    { id: 'cal_s1_3', kind: 'stone', shape: 'box', position: [-13.6, 2.8, 115.0], size: [2.4, 1.2, 2.4], tileTone: 'warm' },
+    { id: 'cal_s1_4', kind: 'moving', shape: 'box', position: [-18.6, 3.4, 109.6], size: [2.4, 0.78, 2.4], moving: { axis: 'y', amplitude: 0.7, speed: 1.85, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
+    { id: 'cal_s1_5', kind: 'stone', shape: 'box', position: [-23.6, 4.0, 104.2], size: [2.4, 1.2, 2.4], tileTone: 'warm' },
+    { id: 'cal_s1_6', kind: 'stone', shape: 'box', position: [-27.4, 4.5, 98.4], size: [2.3, 1.2, 2.3], tileTone: 'cream' },
+    { id: 'cal_s1_mov1', kind: 'moving', shape: 'box', position: [-29.2, 5.0, 93.4], size: [2.6, 0.72, 2.6], moving: { axis: 'x', amplitude: 2.5, speed: 2.1, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
 
-    // SECTION 2: SPIRAL CLIMB AROUND SOUTH-WEST CRATER MONOLITH [-34, 86]
-    { id: 'cal_p1_1', kind: 'stone', shape: 'box', position: [-30.0, 5.4, 89.2], size: [2.6, 0.72, 2.6], tileTone: 'warm', isLedge: true },
-    { id: 'cal_p1_2', kind: 'stone', shape: 'box', position: [-29.6, 6.7, 83.4], size: [2.6, 0.72, 2.6], tileTone: 'cream', isLedge: true },
-    { id: 'cal_p1_3', kind: 'stone', shape: 'box', position: [-34.0, 8.0, 81.6], size: [2.6, 0.72, 2.6], tileTone: 'warm', isLedge: true },
-    { id: 'cal_p1_4', kind: 'stone', shape: 'box', position: [-38.4, 9.3, 83.4], size: [2.6, 0.72, 2.6], tileTone: 'cream', isLedge: true },
-    { id: 'cal_s2_b1', kind: 'bridge', shape: 'box', position: [-47.2, 9.9, 80.2], size: [10.4, 0.72, 1.4], tileTone: 'cream', isLedge: true },
+    // SECTION 2: SPIRAL CLIMB AROUND SOUTH-WEST CRATER MONOLITH [-34, 86] + RAZOR SKY-BEAM
+    { id: 'cal_p1_1', kind: 'stone', shape: 'box', position: [-30.0, 5.6, 89.2], size: [2.3, 0.72, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_p1_2', kind: 'stone', shape: 'box', position: [-29.6, 6.8, 84.4], size: [2.3, 0.72, 2.3], tileTone: 'cream', isLedge: true },
+    { id: 'cal_p1_3', kind: 'stone', shape: 'box', position: [-34.0, 8.0, 81.4], size: [2.3, 0.72, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_p1_4', kind: 'stone', shape: 'box', position: [-38.6, 9.2, 83.4], size: [2.3, 0.72, 2.3], tileTone: 'cream', isLedge: true },
+    { id: 'cal_s2_b1', kind: 'bridge', shape: 'box', position: [-47.2, 9.9, 80.2], size: [10.8, 0.72, 1.25], tileTone: 'cream', isLedge: true },
     { id: 'cal_cp1', kind: 'checkpoint', shape: 'box', position: [-58.4, 10.6, 76.2], size: [8.0, 1.0, 8.0], tileTone: 'cream', pillarBase: true, hasLanterns: true, accentColor: 0xf97316 },
 
-    // SECTION 3: WESTERN RIDGE -> NORTHWEST LAVA GAUNTLET
-    { id: 'cal_s3_m1', kind: 'moving', shape: 'box', position: [-65.0, 11.4, 66.8], size: [3.1, 0.72, 3.1], moving: { axis: 'z', amplitude: 3.4, speed: 1.6, phase: 0 }, tileTone: 'cream', accentColor: 0xef4444 },
-    { id: 'cal_s3_rot1', kind: 'island', shape: 'box', position: [-70.2, 12.2, 56.2], size: [6.8, 0.95, 6.8], tileTone: 'warm', pillarBase: true },
-    { id: 'cal_s3_1', kind: 'stone', shape: 'box', position: [-74.4, 13.0, 46.8], size: [2.4, 0.78, 2.4], tileTone: 'cream', isLedge: true },
-    { id: 'cal_s3_2', kind: 'stone', shape: 'box', position: [-74.4, 14.0, 38.6], size: [2.4, 0.78, 2.4], tileTone: 'warm', isLedge: true },
-    { id: 'cal_s3_lift1', kind: 'moving', shape: 'box', position: [-74.0, 15.8, 24.4], size: [3.2, 0.72, 3.2], moving: { axis: 'y', amplitude: 1.8, speed: 1.5, phase: 0 }, tileTone: 'cream', accentColor: 0xf59e0b },
-    { id: 'cal_s3_b1', kind: 'bridge', shape: 'box', position: [-74.0, 17.6, 11.4], size: [1.35, 0.72, 11.6], tileTone: 'cream', isLedge: true },
-    { id: 'cal_s3_rot2', kind: 'island', shape: 'box', position: [-74.0, 18.2, -1.6], size: [6.8, 0.95, 6.8], tileTone: 'warm', pillarBase: true },
-    { id: 'cal_s3_m2', kind: 'moving', shape: 'box', position: [-72.0, 18.8, -12.6], size: [3.0, 0.72, 3.0], moving: { axis: 'x', amplitude: 3.6, speed: 1.7, phase: 0 }, tileTone: 'cream', accentColor: 0xef4444 },
-    { id: 'cal_s3_m3', kind: 'moving', shape: 'box', position: [-70.0, 19.4, -21.2], size: [3.0, 0.72, 3.0], moving: { axis: 'x', amplitude: 3.6, speed: 1.7, phase: Math.PI }, tileTone: 'cream', accentColor: 0xef4444 },
+    // SECTION 3: WESTERN RIDGE -> HIGH-SPEED LAVA GAUNTLET
+    { id: 'cal_s3_m1', kind: 'moving', shape: 'box', position: [-64.4, 11.3, 67.8], size: [2.6, 0.72, 2.6], moving: { axis: 'z', amplitude: 2.3, speed: 2.15, phase: 0 }, tileTone: 'cream', accentColor: 0xef4444 },
+    { id: 'cal_s3_0', kind: 'stone', shape: 'box', position: [-67.6, 11.8, 62.4], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s3_rot1', kind: 'island', shape: 'box', position: [-70.2, 12.2, 56.2], size: [6.0, 0.95, 6.0], tileTone: 'warm', pillarBase: true },
+    { id: 'cal_s3_1', kind: 'stone', shape: 'box', position: [-73.6, 13.0, 48.6], size: [2.3, 0.78, 2.3], tileTone: 'cream', isLedge: true },
+    { id: 'cal_s3_2', kind: 'stone', shape: 'box', position: [-74.2, 13.9, 42.8], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s3_2b', kind: 'moving', shape: 'box', position: [-74.2, 14.7, 36.8], size: [2.3, 0.78, 2.3], moving: { axis: 'x', amplitude: 1.8, speed: 2.05, phase: 0.4 }, tileTone: 'cream', isLedge: true, accentColor: 0xef4444 },
+    { id: 'cal_s3_2c', kind: 'stone', shape: 'box', position: [-73.0, 15.4, 30.8], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s3_lift1', kind: 'moving', shape: 'box', position: [-74.0, 16.4, 24.4], size: [2.6, 0.72, 2.6], moving: { axis: 'y', amplitude: 1.45, speed: 2.15, phase: 0 }, tileTone: 'cream', accentColor: 0xf59e0b },
+    { id: 'cal_s3_3', kind: 'stone', shape: 'box', position: [-74.0, 17.3, 19.6], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s3_b1', kind: 'bridge', shape: 'box', position: [-74.0, 17.8, 10.6], size: [1.2, 0.72, 12.2], tileTone: 'cream', isLedge: true },
+    { id: 'cal_s3_rot2', kind: 'island', shape: 'box', position: [-74.0, 18.2, -1.6], size: [6.0, 0.95, 6.0], tileTone: 'warm', pillarBase: true },
+    { id: 'cal_s3_m2', kind: 'moving', shape: 'box', position: [-72.6, 18.6, -9.0], size: [2.4, 0.72, 2.4], moving: { axis: 'x', amplitude: 2.3, speed: 2.25, phase: 0 }, tileTone: 'cream', accentColor: 0xef4444 },
+    { id: 'cal_s3_m3', kind: 'moving', shape: 'box', position: [-71.0, 19.0, -14.8], size: [2.4, 0.72, 2.4], moving: { axis: 'x', amplitude: 2.3, speed: 2.25, phase: Math.PI }, tileTone: 'cream', accentColor: 0xef4444 },
+    { id: 'cal_s3_4', kind: 'stone', shape: 'box', position: [-69.6, 19.4, -20.6], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s3_5', kind: 'moving', shape: 'box', position: [-68.8, 19.7, -25.4], size: [2.3, 0.78, 2.3], moving: { axis: 'y', amplitude: 0.75, speed: 2.15, phase: 0.6 }, tileTone: 'cream', isLedge: true, accentColor: 0xf59e0b },
     { id: 'cal_cp2', kind: 'checkpoint', shape: 'box', position: [-68.0, 20.0, -32.2], size: [8.0, 1.0, 8.0], tileTone: 'cream', pillarBase: true, hasLanterns: true, accentColor: 0xf59e0b },
 
-    // SECTION 4: NORTHERN RIM BRIDGE -> NORTHEAST DUAL-LIFT TOWER
-    { id: 'cal_s4_1', kind: 'stone', shape: 'box', position: [-60.0, 20.8, -40.2], size: [2.4, 0.78, 2.4], tileTone: 'warm', isLedge: true },
-    { id: 'cal_s4_2', kind: 'stone', shape: 'box', position: [-53.0, 21.6, -47.4], size: [2.3, 0.78, 2.3], tileTone: 'cream', isLedge: true },
-    { id: 'cal_s4_rot3', kind: 'island', shape: 'box', position: [-43.6, 22.3, -53.6], size: [6.6, 0.95, 6.6], tileTone: 'warm', pillarBase: true },
-    { id: 'cal_s4_b1', kind: 'bridge', shape: 'box', position: [-29.8, 22.8, -56.4], size: [12.4, 0.72, 1.3], tileTone: 'cream', isLedge: true },
-    { id: 'cal_s4_m1', kind: 'moving', shape: 'box', position: [-16.0, 23.2, -56.4], size: [3.0, 0.72, 3.0], moving: { axis: 'z', amplitude: 3.8, speed: 1.7, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
-    { id: 'cal_s4_m2', kind: 'moving', shape: 'box', position: [-7.4, 23.6, -56.4], size: [3.0, 0.72, 3.0], moving: { axis: 'z', amplitude: 3.8, speed: 1.7, phase: Math.PI }, tileTone: 'cream', accentColor: 0xf97316 },
-    { id: 'cal_s4_rot4', kind: 'island', shape: 'box', position: [3.6, 24.0, -56.4], size: [6.6, 0.95, 6.6], tileTone: 'warm', pillarBase: true },
-    { id: 'cal_s4_3', kind: 'stone', shape: 'box', position: [13.2, 24.8, -56.4], size: [2.3, 0.78, 2.3], tileTone: 'cream', isLedge: true },
-    { id: 'cal_s4_4', kind: 'stone', shape: 'box', position: [21.0, 25.6, -56.4], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    // SECTION 4: NORTHERN RIM RAZOR BRIDGE -> FAST PENDULUM RUN
+    { id: 'cal_s4_1', kind: 'stone', shape: 'box', position: [-61.4, 20.6, -38.8], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s4_2', kind: 'moving', shape: 'box', position: [-56.2, 21.2, -44.0], size: [2.3, 0.78, 2.3], moving: { axis: 'y', amplitude: 0.8, speed: 2.1, phase: 0 }, tileTone: 'cream', isLedge: true, accentColor: 0xf97316 },
+    { id: 'cal_s4_2b', kind: 'stone', shape: 'box', position: [-50.8, 21.8, -49.0], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s4_rot3', kind: 'island', shape: 'box', position: [-43.6, 22.3, -53.6], size: [5.8, 0.95, 5.8], tileTone: 'warm', pillarBase: true },
+    { id: 'cal_s4_b1', kind: 'bridge', shape: 'box', position: [-30.7, 22.8, -56.4], size: [14.2, 0.72, 1.18], tileTone: 'cream', isLedge: true },
+    { id: 'cal_s4_m1', kind: 'moving', shape: 'box', position: [-19.2, 23.1, -56.4], size: [2.4, 0.72, 2.4], moving: { axis: 'z', amplitude: 2.45, speed: 2.35, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
+    { id: 'cal_s4_m2', kind: 'moving', shape: 'box', position: [-13.6, 23.4, -56.4], size: [2.4, 0.72, 2.4], moving: { axis: 'z', amplitude: 2.45, speed: 2.35, phase: Math.PI }, tileTone: 'cream', accentColor: 0xf97316 },
+    { id: 'cal_s4_m3', kind: 'moving', shape: 'box', position: [-8.0, 23.6, -56.4], size: [2.4, 0.72, 2.4], moving: { axis: 'z', amplitude: 2.45, speed: 2.35, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
+    { id: 'cal_s4_2c', kind: 'stone', shape: 'box', position: [-2.6, 23.8, -56.4], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s4_rot4', kind: 'island', shape: 'box', position: [3.6, 24.0, -56.4], size: [5.8, 0.95, 5.8], tileTone: 'warm', pillarBase: true },
+    { id: 'cal_s4_3', kind: 'stone', shape: 'box', position: [11.0, 24.6, -56.4], size: [2.3, 0.78, 2.3], tileTone: 'cream', isLedge: true },
+    { id: 'cal_s4_4', kind: 'moving', shape: 'box', position: [17.2, 25.2, -56.4], size: [2.3, 0.78, 2.3], moving: { axis: 'z', amplitude: 2.1, speed: 2.25, phase: 0.5 }, tileTone: 'warm', isLedge: true, accentColor: 0xef4444 },
+    { id: 'cal_s4_5', kind: 'stone', shape: 'box', position: [23.4, 25.8, -56.4], size: [2.3, 0.78, 2.3], tileTone: 'cream', isLedge: true },
     { id: 'cal_cp3', kind: 'checkpoint', shape: 'box', position: [31.6, 26.2, -56.4], size: [8.0, 1.0, 8.0], tileTone: 'cream', pillarBase: true, hasLanterns: true, accentColor: 0xef4444 },
 
-    // SECTION 5: EASTERN ASCENT & FINAL CENTRAL CALDERA BRIDGE (26.2m -> 38.2m CENTER SPIRE!)
-    { id: 'cal_s5_lift2', kind: 'moving', shape: 'box', position: [41.2, 28.0, -49.6], size: [3.1, 0.72, 3.1], moving: { axis: 'y', amplitude: 1.8, speed: 1.6, phase: 0 }, tileTone: 'cream', accentColor: 0xf59e0b },
-    { id: 'cal_s5_lift3', kind: 'moving', shape: 'box', position: [47.2, 30.8, -42.4], size: [3.1, 0.72, 3.1], moving: { axis: 'y', amplitude: 1.8, speed: 1.6, phase: Math.PI }, tileTone: 'cream', accentColor: 0xf59e0b },
-    { id: 'cal_s5_rot5', kind: 'island', shape: 'box', position: [52.0, 32.8, -32.4], size: [6.4, 0.95, 6.4], tileTone: 'warm', pillarBase: true },
-    { id: 'cal_s5_b1', kind: 'bridge', shape: 'box', position: [48.2, 33.4, -19.6], size: [1.3, 0.72, 11.4], tileTone: 'cream', isLedge: true },
+    // SECTION 5: EASTERN ASCENT & HIGH-SPEED ELEVATORS (26.2m -> 38.2m CENTER SPIRE!)
+    { id: 'cal_s5_1', kind: 'stone', shape: 'box', position: [37.4, 26.9, -51.2], size: [2.3, 0.78, 2.3], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s5_lift2', kind: 'moving', shape: 'box', position: [41.6, 28.2, -46.4], size: [2.6, 0.72, 2.6], moving: { axis: 'y', amplitude: 1.25, speed: 2.15, phase: 0 }, tileTone: 'cream', accentColor: 0xf59e0b },
+    { id: 'cal_s5_lift3', kind: 'moving', shape: 'box', position: [46.2, 30.2, -41.4], size: [2.6, 0.72, 2.6], moving: { axis: 'y', amplitude: 1.25, speed: 2.15, phase: 1.5 }, tileTone: 'cream', accentColor: 0xf59e0b },
+    { id: 'cal_s5_2', kind: 'stone', shape: 'box', position: [49.6, 31.6, -36.8], size: [2.2, 0.78, 2.2], tileTone: 'warm', isLedge: true },
+    { id: 'cal_s5_rot5', kind: 'island', shape: 'box', position: [52.0, 32.8, -32.4], size: [5.8, 0.95, 5.8], tileTone: 'warm', pillarBase: true },
+    { id: 'cal_s5_b1', kind: 'bridge', shape: 'box', position: [48.2, 33.4, -19.8], size: [1.18, 0.72, 13.6], tileTone: 'cream', isLedge: true },
     { id: 'cal_cp4', kind: 'checkpoint', shape: 'box', position: [41.4, 34.0, -6.8], size: [8.0, 1.0, 8.0], tileTone: 'cream', pillarBase: true, hasLanterns: true, accentColor: 0xfacc15 },
 
-    // Final run straight West along X into the dead-center Volcanic Crown Portal!
-    { id: 'cal_s6_m1', kind: 'moving', shape: 'box', position: [31.6, 35.0, -3.2], size: [2.9, 0.72, 2.9], moving: { axis: 'z', amplitude: 3.6, speed: 1.85, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
-    { id: 'cal_s6_rot6', kind: 'island', shape: 'box', position: [21.6, 36.2, 0], size: [6.2, 0.95, 6.2], tileTone: 'warm', pillarBase: true },
-    { id: 'cal_s6_beam', kind: 'bridge', shape: 'box', position: [12.0, 37.2, 0], size: [8.4, 0.72, 1.25], tileTone: 'cream', isLedge: true },
+    // Final sprint straight West along X into the dead-center Volcanic Crown Portal!
+    { id: 'cal_s6_m1', kind: 'moving', shape: 'box', position: [33.0, 34.8, -3.4], size: [2.5, 0.72, 2.5], moving: { axis: 'z', amplitude: 2.5, speed: 2.55, phase: 0 }, tileTone: 'cream', accentColor: 0xf97316 },
+    { id: 'cal_s6_1', kind: 'moving', shape: 'box', position: [28.2, 35.5, -1.2], size: [2.3, 0.78, 2.3], moving: { axis: 'z', amplitude: 1.9, speed: 2.35, phase: Math.PI }, tileTone: 'warm', isLedge: true, accentColor: 0xef4444 },
+    { id: 'cal_s6_rot6', kind: 'island', shape: 'box', position: [21.6, 36.2, 0], size: [5.6, 0.95, 5.6], tileTone: 'warm', pillarBase: true },
+    { id: 'cal_s6_beam', kind: 'bridge', shape: 'box', position: [12.0, 37.2, 0], size: [8.6, 0.72, 1.12], tileTone: 'cream', isLedge: true },
     { id: 'cal_portal_isle', kind: 'portal', shape: 'box', position: [0, 38.2, 0], size: [12.6, 1.1, 12.6], tileTone: 'cream', pillarBase: true, safeFromMonster: true, hasLanterns: true, accentColor: 0xf97316 },
   ];
 
   appendWaterRefugeBlocks(platforms, columns, monsterSpawns, [0, 1.1, 134], 433);
 
   const rotatingObstacles: RotatingObstacleDef[] = [
-    { id: 'cal_r1', pivot: [-70.2, 12.2, 56.2], barHeightOffset: 0.64, barLength: 6.4, barRadius: 0.23, angularSpeed: 1.55, arms: 4, initialAngle: 0.3 },
-    { id: 'cal_r2', pivot: [-74.0, 18.2, -1.6], barHeightOffset: 0.64, barLength: 6.4, barRadius: 0.23, angularSpeed: -1.65, arms: 4, initialAngle: 0.7 },
-    { id: 'cal_r3', pivot: [-43.6, 22.3, -53.6], barHeightOffset: 0.64, barLength: 6.3, barRadius: 0.23, angularSpeed: 1.72, arms: 4, initialAngle: 0.1 },
-    { id: 'cal_r4', pivot: [3.6, 24.0, -56.4], barHeightOffset: 0.64, barLength: 6.3, barRadius: 0.23, angularSpeed: -1.78, arms: 4, initialAngle: 0.5 },
-    { id: 'cal_r5', pivot: [52.0, 32.8, -32.4], barHeightOffset: 0.64, barLength: 6.1, barRadius: 0.23, angularSpeed: 1.88, arms: 4, initialAngle: 0.2 },
-    { id: 'cal_r6', pivot: [21.6, 36.2, 0], barHeightOffset: 0.64, barLength: 6.0, barRadius: 0.23, angularSpeed: -1.98, arms: 4, initialAngle: 0.4 },
+    { id: 'cal_r1', pivot: [-70.2, 12.2, 56.2], barHeightOffset: 0.64, barLength: 5.8, barRadius: 0.24, angularSpeed: 2.25, arms: 4, initialAngle: 0.3 },
+    { id: 'cal_r2', pivot: [-74.0, 18.2, -1.6], barHeightOffset: 0.64, barLength: 5.8, barRadius: 0.24, angularSpeed: -2.35, arms: 4, initialAngle: 0.7 },
+    { id: 'cal_r3', pivot: [-43.6, 22.3, -53.6], barHeightOffset: 0.64, barLength: 5.7, barRadius: 0.24, angularSpeed: 2.45, arms: 4, initialAngle: 0.1 },
+    { id: 'cal_r4', pivot: [3.6, 24.0, -56.4], barHeightOffset: 0.64, barLength: 5.7, barRadius: 0.24, angularSpeed: -2.55, arms: 4, initialAngle: 0.5 },
+    { id: 'cal_r5', pivot: [52.0, 32.8, -32.4], barHeightOffset: 0.64, barLength: 5.7, barRadius: 0.24, angularSpeed: 2.65, arms: 4, initialAngle: 0.2 },
+    { id: 'cal_r6', pivot: [21.6, 36.2, 0], barHeightOffset: 0.64, barLength: 5.5, barRadius: 0.24, angularSpeed: -2.85, arms: 4, initialAngle: 0.4 },
+    // Razor Sky-Beam Sweepers across the narrow bridges
+    { id: 'cal_rb_1', pivot: [-47.2, 9.9, 80.2], barHeightOffset: 0.66, barLength: 3.4, barRadius: 0.22, angularSpeed: 2.25, arms: 2, initialAngle: 0.1 },
+    { id: 'cal_rb_2', pivot: [-74.0, 17.8, 10.6], barHeightOffset: 0.66, barLength: 3.4, barRadius: 0.22, angularSpeed: -2.35, arms: 2, initialAngle: 0.8 },
+    { id: 'cal_rb_3', pivot: [-30.7, 22.8, -56.4], barHeightOffset: 0.66, barLength: 3.4, barRadius: 0.22, angularSpeed: 2.5, arms: 2, initialAngle: 0.4 },
+    { id: 'cal_rb_4', pivot: [48.2, 33.4, -19.8], barHeightOffset: 0.66, barLength: 3.4, barRadius: 0.22, angularSpeed: -2.65, arms: 2, initialAngle: 0.2 },
+    { id: 'cal_rb_5', pivot: [12.0, 37.2, 0], barHeightOffset: 0.66, barLength: 3.2, barRadius: 0.22, angularSpeed: 2.8, arms: 2, initialAngle: 0.6 },
   ];
 
   const checkpoints: CheckpointDef[] = [
@@ -526,7 +549,7 @@ function buildLevel3(): LevelDefinition {
     mapType: 'Volcanic Crater Ring',
     difficulty: 'Extreme',
     accentHex: '#f97316',
-    description: 'Smoky ember caldera, counter-clockwise crater ring & 5 relentless monsters.',
+    description: 'Smoky ember caldera, 7 fast hunter monsters, razor sky-beams & 11 spinning sweepers.',
     timeLimitSeconds: DEFAULT_TIME_LIMIT_SECONDS,
     waterConfig: {
       surfaceY: 0,

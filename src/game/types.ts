@@ -336,6 +336,7 @@ export interface HudSnapshot {
   lives: number;
   maxLives: number;
   catchesCount: number;
+  flying: boolean;
 }
 
 export interface FutureIntegrationHooks {

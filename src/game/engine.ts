@@ -43,6 +43,8 @@ const MAX_AIR_JUMPS = 1;
 const GRAVITY = 28.5;
 const COYOTE_TIME = 0.13;
 const JUMP_BUFFER_TIME = 0.13;
+const FLY_SPEED = 14.5;
+const FLY_VERTICAL_SPEED = 11.0;
 export const MAX_PLAYER_LIVES = 5;
 export const GAME_TIME_LIMIT_SECONDS = 600; // 10 minutes
 
@@ -181,6 +183,7 @@ export class MonsterWaterEscapeEngine {
   private timeRemainingSeconds = GAME_TIME_LIMIT_SECONDS;
   private lives = MAX_PLAYER_LIVES;
   private catchesCount = 0;
+  private flying = false;
   private bannerMessage: string | null = null;
   private bannerTone: HudSnapshot['bannerTone'] = 'info';
   private bannerTimer = 0;
@@ -460,6 +463,7 @@ export class MonsterWaterEscapeEngine {
         onPlayerCaught: () => {
           if (this.playerCaught || this.screen !== 'playing') return;
           this.playerCaught = true;
+          this.flying = false;
           this.catchingMonster = monsterInstance;
           this.catchesCount += 1;
           this.lives = Math.max(0, this.lives - 1);
@@ -848,6 +852,7 @@ export class MonsterWaterEscapeEngine {
     this.coyoteTimer = COYOTE_TIME;
     this.jumpBufferTimer = 0;
     this.airJumpsRemaining = MAX_AIR_JUMPS;
+    this.flying = false;
     this.squashY = 1.0;
 
     this.resolveSolidColliders();
@@ -884,6 +889,7 @@ export class MonsterWaterEscapeEngine {
     this.timeRemainingSeconds = this.currentLevel.timeLimitSeconds;
     this.lives = MAX_PLAYER_LIVES;
     this.catchesCount = 0;
+    this.flying = false;
     this.bannerMessage = null;
     this.bannerTimer = 0;
     this.shakeIntensity = 0;
@@ -988,8 +994,45 @@ export class MonsterWaterEscapeEngine {
     });
   }
 
+  private toggleFlyMode(): void {
+    this.flying = !this.flying;
+    if (this.flying) {
+      this.grounded = false;
+      this.groundedPlatform = null;
+      this.activeLadder = null;
+      if (this.inWater) {
+        this.inWater = false;
+        this.playerPos.y = Math.max(
+          this.playerPos.y,
+          this.currentLevel.waterConfig.surfaceY + 1.0,
+        );
+      }
+      this.playerVel.y = Math.max(0, this.playerVel.y);
+      this.showBanner('Fly Mode ON — Space Up · Shift/C Down · Ctrl+F Off', 'info', 2.6);
+    } else {
+      this.airJumpsRemaining = MAX_AIR_JUMPS;
+      this.showBanner('Fly Mode OFF', 'info', 1.8);
+    }
+    this.emitHud(true);
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
     if (this.orientationBlocked) return;
+
+    const isFlyShortcut =
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      (e.code === 'KeyF' || e.key.toLowerCase() === 'f');
+    if (isFlyShortcut) {
+      if (this.screen === 'playing') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat && !this.playerCaught) {
+          this.toggleFlyMode();
+        }
+      }
+      return;
+    }
 
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
       e.preventDefault();
@@ -1252,9 +1295,10 @@ export class MonsterWaterEscapeEngine {
         mCtx.activeGameplay = true;
         mCtx.playerInSafeZone = this.isPlayerInSafeZone();
         mCtx.playerInWater =
-          this.inWater ||
-          (this.jumpedFromWater &&
-            this.playerPos.y <= this.currentLevel.waterConfig.surfaceY + 2.4);
+          !this.flying &&
+          (this.inWater ||
+            (this.jumpedFromWater &&
+              this.playerPos.y <= this.currentLevel.waterConfig.surfaceY + 2.4));
         for (let i = 0; i < this.monsters.length; i++) {
           this.monsters[i].update(mCtx);
         }
@@ -1399,6 +1443,91 @@ export class MonsterWaterEscapeEngine {
     }
 
     const jumpHeld = this.heldKeys.has('Space') || this.virtualJumpHeld;
+
+    // 3A. Free-Flight Mode (toggled via Ctrl+F)
+    if (this.flying) {
+      const flyBlend = 1 - Math.exp(-10 * dt);
+      const targetVx = _moveDir.x * FLY_SPEED;
+      const targetVz = _moveDir.z * FLY_SPEED;
+      const flyUp = jumpHeld ? 1 : 0;
+      const flyDown =
+        this.heldKeys.has('ShiftLeft') ||
+        this.heldKeys.has('ShiftRight') ||
+        this.heldKeys.has('KeyC')
+          ? 1
+          : 0;
+      const targetVy = (flyUp - flyDown) * FLY_VERTICAL_SPEED;
+
+      this.playerVel.x = THREE.MathUtils.lerp(this.playerVel.x, targetVx, flyBlend);
+      this.playerVel.z = THREE.MathUtils.lerp(this.playerVel.z, targetVz, flyBlend);
+      this.playerVel.y = THREE.MathUtils.lerp(this.playerVel.y, targetVy, 1 - Math.exp(-12 * dt));
+
+      const prevY = this.playerPos.y;
+      this.playerPos.x += this.playerVel.x * dt;
+      this.playerPos.z += this.playerVel.z * dt;
+      this.playerPos.y += this.playerVel.y * dt;
+
+      const maxBoundX = this.currentLevel.chamber.halfWidth - 9;
+      const maxBoundZ = this.currentLevel.chamber.halfDepth - 9;
+      const minFlyY = this.currentLevel.waterConfig.surfaceY + 0.15;
+      this.playerPos.x = THREE.MathUtils.clamp(this.playerPos.x, -maxBoundX, maxBoundX);
+      this.playerPos.z = THREE.MathUtils.clamp(this.playerPos.z, -maxBoundZ, maxBoundZ);
+      this.playerPos.y = THREE.MathUtils.clamp(this.playerPos.y, minFlyY, 85);
+
+      this.frameLandedPlatform = null;
+      this.frameBestLandY = -Infinity;
+      const CELL = 16;
+      const queryPad = PLAYER_RADIUS + 0.7;
+      const minCx = Math.floor((this.playerPos.x - queryPad) / CELL);
+      const maxCx = Math.floor((this.playerPos.x + queryPad) / CELL);
+      const minCz = Math.floor((this.playerPos.z - queryPad) / CELL);
+      const maxCz = Math.floor((this.playerPos.z + queryPad) / CELL);
+      const stamp = ++this.platformQueryStamp;
+
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        for (let cz = minCz; cz <= maxCz; cz++) {
+          const bucket = this.staticPlatformGrid.get(((cx + 512) << 12) | (cz + 512));
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const idx = bucket[i];
+            if (this.staticPlatformStamps[idx] === stamp) continue;
+            this.staticPlatformStamps[idx] = stamp;
+            this.testPlatformCollision(this.staticPlatforms[idx], prevY);
+          }
+        }
+      }
+      for (let i = 0; i < this.movingPlatforms.length; i++) {
+        this.testPlatformCollision(this.movingPlatforms[i], prevY);
+      }
+
+      if (this.frameLandedPlatform && this.playerVel.y <= 0) {
+        this.playerPos.y = Math.max(this.playerPos.y, this.frameBestLandY);
+        this.playerVel.y = 0;
+      }
+
+      this.resolveSolidColliders();
+      this.grounded = false;
+      this.groundedPlatform = null;
+      this.inWater = false;
+      this.jumpedFromWater = false;
+      this.wasInWaterRecently = false;
+      this.airJumpsRemaining = MAX_AIR_JUMPS;
+      this.squashY = THREE.MathUtils.damp(this.squashY, 1.0, 12, dt);
+
+      const flyHorizSpeed = Math.hypot(this.playerVel.x, this.playerVel.z);
+      this.playerRig.root.position.copy(this.playerPos);
+      this.playerRig.root.rotation.y = this.playerYaw;
+      if (this.cameraMode !== 'firstperson') {
+        this.playerRig.setFirstPersonMode(false);
+        this.playerAnimOpts.verticalVel = this.playerVel.y;
+        this.playerAnimOpts.justLanded = false;
+        this.playerAnimOpts.caught = false;
+        this.playerRig.updateAnimation(dt, flyHorizSpeed, false, false, this.squashY, false, 0, this.playerAnimOpts);
+      } else {
+        this.playerRig.setFirstPersonMode(true);
+      }
+      return;
+    }
 
     // 3B. Climbable Ladder Detection & Climbing Mode
     if (!this.activeLadder && this.ladderCooldown <= 0) {
@@ -2126,6 +2255,7 @@ export class MonsterWaterEscapeEngine {
     if (this.screen !== 'playing') return;
     this.screen = 'gameover';
     this.playerCaught = false;
+    this.flying = false;
     this.catchingMonster = null;
     this.playerVel.set(0, 0, 0);
     this.heldKeys.clear();
@@ -2264,7 +2394,7 @@ export class MonsterWaterEscapeEngine {
    * ceramic-tiled refuge block or elevated platform out of the water (monster cannot attack).
    */
   public isPlayerInSafeZone(): boolean {
-    return this.grounded && !this.inWater && this.groundedPlatform !== null;
+    return this.flying || (this.grounded && !this.inWater && this.groundedPlatform !== null);
   }
 
   /** Returns all designated monster-safe water refuge platforms for future AI pathfinding */
@@ -2298,7 +2428,7 @@ export class MonsterWaterEscapeEngine {
     const elevation = Math.round(Math.max(0, this.playerPos.y) * 10) / 10;
     const cooldown = Math.ceil(monsterStatus.cooldownRemaining * 10) / 10;
     const remainSecsWhole = Math.ceil(this.timeRemainingSeconds);
-    const hudKey = `${this.levelIndex}|${this.activeCheckpointIndex}|${this.sortedCheckpoints.length}|${this.inWater ? 1 : 0}|${monsterStatus.state}|${cooldown}|${elevation}|${remainSecsWhole}|${this.lives}|${this.bannerMessage ?? ''}|${this.playerCaught ? 1 : 0}|${this.portalReached ? 1 : 0}`;
+    const hudKey = `${this.levelIndex}|${this.activeCheckpointIndex}|${this.sortedCheckpoints.length}|${this.inWater ? 1 : 0}|${this.flying ? 1 : 0}|${monsterStatus.state}|${cooldown}|${elevation}|${remainSecsWhole}|${this.lives}|${this.bannerMessage ?? ''}|${this.playerCaught ? 1 : 0}|${this.portalReached ? 1 : 0}`;
     if (!force && hudKey === this.lastHudKey) {
       return;
     }
@@ -2334,6 +2464,7 @@ export class MonsterWaterEscapeEngine {
       lives: this.lives,
       maxLives: MAX_PLAYER_LIVES,
       catchesCount: this.catchesCount,
+      flying: this.flying,
     });
   }
 

@@ -112,8 +112,16 @@ export const GameHud: React.FC<GameHudProps> = React.memo(({
           <span aria-hidden="true" className="text-slate-500">·</span>
           <span className="font-mono-tabular">{hud.elevation.toFixed(1)}m</span>
           <span aria-hidden="true" className="text-slate-500">·</span>
-          <span className={hud.inWater ? 'font-semibold text-amber-300' : 'text-emerald-300'}>
-            {hud.inWater ? 'In Water' : 'Safe Stone'}
+          <span
+            className={
+              hud.flying
+                ? 'font-semibold text-cyan-300'
+                : hud.inWater
+                  ? 'font-semibold text-amber-300'
+                  : 'text-emerald-300'
+            }
+          >
+            {hud.flying ? 'Fly Mode (Ctrl+F)' : hud.inWater ? 'In Water' : 'Safe Stone'}
           </span>
           {hud.monsterState === MonsterState.CHASE && (
             <>
