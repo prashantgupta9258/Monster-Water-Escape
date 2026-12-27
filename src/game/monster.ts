@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { WATER_CONFIG } from './mapData';
 import { mergeMeshesByMaterial } from './meshBatch';
+import { heightCanvasToNormalTexture } from './textures';
 import {
   MonsterState,
   RuntimePlatform,
@@ -84,6 +85,7 @@ function seededRand(seed: number): () => number {
 function createMonsterSkinTextures(): {
   albedo: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
 } {
   const size = 256;
   const cA = document.createElement('canvas');
@@ -171,7 +173,9 @@ function createMonsterSkinTextures(): {
   bump.colorSpace = THREE.NoColorSpace;
   bump.needsUpdate = true;
 
-  return { albedo, bump };
+  const normal = heightCanvasToNormalTexture(cB, 2.1, 2, 1, 1);
+
+  return { albedo, bump, normal };
 }
 
 /**
@@ -336,88 +340,68 @@ function acquireSharedMonsterAssets(lowPowerGpu: boolean): {
     const sinewTex = createSinewTexture();
     const speakerShellTex = createRustedSpeakerTexture();
     const speakerInnerTex = createSpeakerInteriorTexture();
-    disposables.push(skin.albedo, skin.bump, sinewTex, speakerShellTex, speakerInnerTex);
+    disposables.push(skin.albedo, skin.bump, skin.normal, sinewTex, speakerShellTex, speakerInnerTex);
 
-    const skinMat = lowPowerGpu
-      ? new THREE.MeshLambertMaterial({
-          color: 0xb6bbc0,
-          map: skin.albedo,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0xb6bbc0,
-          map: skin.albedo,
-          bumpMap: skin.bump,
-          bumpScale: 0.1,
-          roughness: 0.72,
-          metalness: 0.06,
-        });
+    const skinMat = new THREE.MeshStandardMaterial({
+      color: 0xb6bbc0,
+      map: skin.albedo,
+      normalMap: skin.normal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.68,
+      metalness: 0.08,
+      envMapIntensity: 0.9,
+    });
 
-    const darkSkinMat = lowPowerGpu
-      ? new THREE.MeshLambertMaterial({
-          color: 0x676c72,
-          map: skin.albedo,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0x676c72,
-          map: skin.albedo,
-          bumpMap: skin.bump,
-          bumpScale: 0.11,
-          roughness: 0.82,
-          metalness: 0.08,
-        });
+    const darkSkinMat = new THREE.MeshStandardMaterial({
+      color: 0x676c72,
+      map: skin.albedo,
+      normalMap: skin.normal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughness: 0.78,
+      metalness: 0.1,
+      envMapIntensity: 0.85,
+    });
 
-    const sinewMat = lowPowerGpu
-      ? new THREE.MeshLambertMaterial({
-          color: 0x7c3335,
-          map: sinewTex,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0x7c3335,
-          map: sinewTex,
-          bumpMap: skin.bump,
-          bumpScale: 0.09,
-          roughness: 0.64,
-          metalness: 0.12,
-        });
+    const sinewMat = new THREE.MeshStandardMaterial({
+      color: 0x7c3335,
+      map: sinewTex,
+      normalMap: skin.normal,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughness: 0.52,
+      metalness: 0.14,
+      envMapIntensity: 0.95,
+    });
 
-    const speakerMetalMat = lowPowerGpu
-      ? new THREE.MeshLambertMaterial({
-          color: 0x45484f,
-          map: speakerShellTex,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0x3b3d42,
-          map: speakerShellTex,
-          roughness: 0.48,
-          metalness: 0.72,
-        });
+    const speakerMetalMat = new THREE.MeshStandardMaterial({
+      color: 0x45484f,
+      map: speakerShellTex,
+      roughness: 0.42,
+      metalness: 0.78,
+      envMapIntensity: 1.25,
+    });
 
-    const speakerInnerMat = lowPowerGpu
-      ? new THREE.MeshLambertMaterial({
-          color: 0xa62626,
-          map: speakerInnerTex,
-          emissive: 0x5c0c0c,
-          emissiveIntensity: 0.5,
-          side: THREE.BackSide,
-        })
-      : new THREE.MeshStandardMaterial({
-          color: 0xa62626,
-          map: speakerInnerTex,
-          emissive: 0x5c0c0c,
-          emissiveIntensity: 0.45,
-          roughness: 0.45,
-          metalness: 0.55,
-          side: THREE.BackSide,
-        });
+    const speakerInnerMat = new THREE.MeshStandardMaterial({
+      color: 0xa62626,
+      map: speakerInnerTex,
+      emissive: 0x6e1010,
+      emissiveIntensity: 0.85,
+      roughness: 0.4,
+      metalness: 0.6,
+      side: THREE.BackSide,
+    });
 
     const clawMat = lowPowerGpu
-      ? new THREE.MeshLambertMaterial({
+      ? new THREE.MeshStandardMaterial({
           color: 0x1e2126,
+          roughness: 0.28,
+          metalness: 0.48,
         })
-      : new THREE.MeshStandardMaterial({
+      : new THREE.MeshPhysicalMaterial({
           color: 0x16181b,
-          roughness: 0.3,
-          metalness: 0.42,
+          roughness: 0.24,
+          metalness: 0.5,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.2,
         });
 
     const wakeMat = new THREE.MeshBasicMaterial({

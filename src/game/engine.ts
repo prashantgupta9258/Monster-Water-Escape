@@ -3,6 +3,7 @@ import { GameAudio } from './audio';
 import { LEVELS } from './levels';
 import { MonsterUpdateContext, WaterMonster } from './monster';
 import { createPlayerRig, PlayerRig } from './playerModel';
+import { WorldPostProcessing } from './postprocessing';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
   CameraMode,
@@ -113,6 +114,7 @@ export class MonsterWaterEscapeEngine {
   private worldLights: WorldLightingRig;
   private readonly worldCache = new Map<number, CachedLevelWorld>();
   private world: BuiltWorld;
+  private postProcessing: WorldPostProcessing | null = null;
   private playerRig: PlayerRig;
   private monsters: WaterMonster[] = [];
   private readonly monsterPool: WaterMonster[] = [];
@@ -302,14 +304,12 @@ export class MonsterWaterEscapeEngine {
     this.lastViewportHeight = height;
     this.lastDevicePixelRatio = window.devicePixelRatio || 1;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = lowPowerGpu
-      ? THREE.LinearToneMapping
-      : THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = lowPowerGpu ? 1.08 : 1.15;
-    this.renderer.shadowMap.enabled = !lowPowerGpu;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = this.isSoftwareGl ? 1.08 : 1.12;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     if (this.renderer.shadowMap.enabled) {
-      // Refresh desktop shadow map at 60 Hz so main viewport renders smoothly at 120+ FPS
+      // Refresh shadow map smoothly while main viewport renders at full display rate
       this.renderer.shadowMap.autoUpdate = false;
       this.renderer.shadowMap.needsUpdate = true;
     }
@@ -349,11 +349,12 @@ export class MonsterWaterEscapeEngine {
     );
     this.worldLights = createWorldLightingRig(
       this.scene,
-      lowPowerGpu,
+      this.isSoftwareGl,
       this.currentLevel.theme,
     );
     const initialCached = this.acquireLevelWorld(this.levelIndex, this.currentLevel);
     this.world = initialCached.world;
+    this.world.particles.setPixelRatio(this.currentPixelRatio);
     this.staticPlatforms = initialCached.staticPlatforms;
     this.movingPlatforms = initialCached.movingPlatforms;
     this.staticPlatformGrid = initialCached.staticPlatformGrid;
@@ -384,6 +385,16 @@ export class MonsterWaterEscapeEngine {
     this.scene.add(this.splashRing);
 
     if (!this.isSoftwareGl) {
+      this.postProcessing = new WorldPostProcessing(
+        this.renderer,
+        this.scene,
+        this.camera,
+        width,
+        height,
+        this.currentPixelRatio,
+        lowPowerGpu,
+      );
+      this.postProcessing.setLevelTheme(this.currentLevel.id, this.currentLevel.theme);
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -566,6 +577,7 @@ export class MonsterWaterEscapeEngine {
         this.worldLights,
         level.theme,
         existing.world.skyTexture,
+        existing.world.envMap,
       );
       return existing;
     }
@@ -573,9 +585,10 @@ export class MonsterWaterEscapeEngine {
     const built = buildHorrorObbyWorld(
       this.scene,
       this.textures,
-      this.lowPowerGpu,
+      this.isSoftwareGl,
       level,
       this.worldLights,
+      this.renderer,
     );
     const { staticPlatforms, movingPlatforms, staticPlatformGrid, staticPlatformStamps } =
       this.buildPlatformSpatialGrid(built.platforms);
@@ -609,6 +622,9 @@ export class MonsterWaterEscapeEngine {
 
     const cached = this.acquireLevelWorld(clamped, this.currentLevel);
     this.world = cached.world;
+    this.world.particles.setPixelRatio(this.currentPixelRatio);
+    this.world.setReflectionEnabled(this.perfTier === 0);
+    this.postProcessing?.setLevelTheme(this.currentLevel.id, this.currentLevel.theme);
     this.staticPlatforms = cached.staticPlatforms;
     this.movingPlatforms = cached.movingPlatforms;
     this.staticPlatformGrid = cached.staticPlatformGrid;
@@ -896,6 +912,7 @@ export class MonsterWaterEscapeEngine {
 
     for (const cp of this.world.checkpoints) {
       cp.activated = false;
+      cp.activationFlash = 0;
       cp.padMat.emissiveIntensity = 0.9;
       cp.crystalMat.emissiveIntensity = 2.2;
     }
@@ -983,6 +1000,8 @@ export class MonsterWaterEscapeEngine {
     this.renderer.setSize(width, height, false);
     this.renderer.setViewport(0, 0, width, height);
     this.renderer.setScissorTest(false);
+    this.postProcessing?.setSize(width, height, this.currentPixelRatio);
+    this.world?.particles?.setPixelRatio(this.currentPixelRatio);
   }
 
   private handleResize(): void {
@@ -1156,11 +1175,32 @@ export class MonsterWaterEscapeEngine {
 
   private scheduleNextFrame(): void {
     if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync ? gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0) : null;
+      if (sync) {
+        const poll = () => {
+          if (this.disposed) {
+            gl.deleteSync(sync);
+            return;
+          }
+          const status = gl.clientWaitSync(sync, 0, 0);
+          if (status === gl.TIMEOUT_EXPIRED) {
+            this.frameId = window.setTimeout(poll, 4);
+            return;
+          }
+          gl.deleteSync(sync);
+          this.frameId = requestAnimationFrame((now) => this.tick(now));
+        };
+        this.frameId = window.setTimeout(poll, 4);
+        return;
+      }
+    }
     this.frameId = requestAnimationFrame((now) => this.tick(now));
   }
 
   private monitorAndAdaptPerformance(rawDt: number): void {
-    if (this.screen === 'paused' || rawDt > 0.25) return;
+    if (this.isSoftwareGl || this.screen === 'paused' || rawDt > 0.25) return;
     this.fpsFrameCount += 1;
     this.fpsSampleAccum += rawDt;
 
@@ -1171,16 +1211,27 @@ export class MonsterWaterEscapeEngine {
 
       if (this.lowPowerGpu) {
         // Require 2 consecutive low windows so a brief OS hiccup never stalls WebGL with a framebuffer resize
-        if (avgFps < 52 && this.currentPixelRatio > 0.72) {
+        if (avgFps < 52 && (this.perfTier === 0 || this.currentPixelRatio > 0.72)) {
           this.lowFpsStreak += 1;
           if (this.lowFpsStreak >= 2) {
             this.lowFpsStreak = 0;
-            this.perfTier = 2;
-            this.currentPixelRatio = Math.max(
-              0.72,
-              Math.round((this.currentPixelRatio - 0.1) * 100) / 100,
-            );
-            this.renderer.setPixelRatio(this.currentPixelRatio);
+            if (this.perfTier === 0) {
+              this.perfTier = 1;
+              this.world?.setReflectionEnabled(false);
+            } else {
+              this.perfTier = 2;
+              this.currentPixelRatio = Math.max(
+                0.72,
+                Math.round((this.currentPixelRatio - 0.1) * 100) / 100,
+              );
+              this.renderer.setPixelRatio(this.currentPixelRatio);
+              this.postProcessing?.setSize(
+                this.lastViewportWidth,
+                this.lastViewportHeight,
+                this.currentPixelRatio,
+              );
+              this.world?.particles?.setPixelRatio(this.currentPixelRatio);
+            }
           }
         } else {
           this.lowFpsStreak = 0;
@@ -1189,21 +1240,36 @@ export class MonsterWaterEscapeEngine {
         this.lowFpsStreak += 1;
         if (this.lowFpsStreak >= 2) {
           this.lowFpsStreak = 0;
-          if (this.renderer.shadowMap.enabled && this.perfTier < 1 && avgFps < 72) {
+          if (this.perfTier === 0) {
             this.perfTier = 1;
+            this.world?.setReflectionEnabled(false);
+          } else if (this.renderer.shadowMap.enabled && this.perfTier < 2 && avgFps < 72) {
+            this.perfTier = 2;
             this.renderer.shadowMap.enabled = false;
             this.renderer.shadowMap.needsUpdate = true;
           } else if (this.currentPixelRatio > 1.0) {
-            this.perfTier = 2;
+            this.perfTier = 3;
             this.currentPixelRatio = Math.max(
               1.0,
               Math.round((this.currentPixelRatio - 0.15) * 100) / 100,
             );
             this.renderer.setPixelRatio(this.currentPixelRatio);
+            this.postProcessing?.setSize(
+              this.lastViewportWidth,
+              this.lastViewportHeight,
+              this.currentPixelRatio,
+            );
+            this.world?.particles?.setPixelRatio(this.currentPixelRatio);
           } else if (avgFps < 55 && this.currentPixelRatio > 0.85) {
-            this.perfTier = 3;
+            this.perfTier = 4;
             this.currentPixelRatio = 0.85;
             this.renderer.setPixelRatio(this.currentPixelRatio);
+            this.postProcessing?.setSize(
+              this.lastViewportWidth,
+              this.lastViewportHeight,
+              this.currentPixelRatio,
+            );
+            this.world?.particles?.setPixelRatio(this.currentPixelRatio);
           }
         }
       } else {
@@ -1346,10 +1412,20 @@ export class MonsterWaterEscapeEngine {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    this.renderer.render(this.scene, this.camera);
-    this.monitorAndAdaptPerformance(rawDt);
+    if (this.postProcessing && !this.isSoftwareGl) {
+      this.world.renderReflection(this.renderer, this.camera);
+      this.postProcessing.updateEffects(dt, {
+        inWater: this.inWater,
+        playerCaught: this.playerCaught,
+        shakeIntensity: this.shakeIntensity,
+      });
+      this.postProcessing.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
 
-    this.frameId = requestAnimationFrame((ts) => this.tick(ts));
+    this.monitorAndAdaptPerformance(rawDt);
+    this.scheduleNextFrame();
   }
 
   private updateTitleCamera(elapsed: number, _dt: number): void {
@@ -1674,6 +1750,13 @@ export class MonsterWaterEscapeEngine {
             this.currentLevel.waterConfig.surfaceY + 0.1,
             this.playerPos.z,
           );
+          this.world.particles.emitWaterSplash(
+            this.playerPos.x,
+            this.currentLevel.waterConfig.surfaceY,
+            this.playerPos.z,
+            0.85,
+            this.currentLevel.theme.wakeColor,
+          );
           this.notifyMonstersWaterMovement('jump');
         }
       } else if (this.airJumpsRemaining > 0) {
@@ -1683,6 +1766,7 @@ export class MonsterWaterEscapeEngine {
         this.groundedPlatform = null;
         this.jumpBufferTimer = 0;
         this.squashY = 1.28;
+        this.world.particles.emitDoubleJump(this.playerPos.x, this.playerPos.y, this.playerPos.z);
         this.audio.playJump(false, true);
       }
     }
@@ -1768,6 +1852,12 @@ export class MonsterWaterEscapeEngine {
       } else if (!prevGrounded && fallSpeedBeforeLanding > 3.5) {
         justLanded = true;
         this.squashY = 0.8;
+        this.world.particles.emitLandingDust(
+          this.playerPos.x,
+          this.playerPos.y,
+          this.playerPos.z,
+          this.currentLevel.theme.cobbleTint,
+        );
         this.audio.playLand(fallSpeedBeforeLanding / 11);
       }
     } else {
@@ -1863,6 +1953,13 @@ export class MonsterWaterEscapeEngine {
           this.playerPos.z,
         );
         const fallImpact = THREE.MathUtils.clamp(Math.abs(this.playerVel.y) / 11, 0.65, 1.45);
+        this.world.particles.emitWaterSplash(
+          this.playerPos.x,
+          waterSurfaceY,
+          this.playerPos.z,
+          fallImpact,
+          this.currentLevel.theme.wakeColor,
+        );
         this.audio.playWaterFallIn(fallImpact);
         this.shakeIntensity = Math.min(0.3, this.shakeIntensity + 0.14);
         _splashPos.copy(this.playerPos);
@@ -2181,8 +2278,15 @@ export class MonsterWaterEscapeEngine {
 
       if (dx * dx + dz * dz <= cp.def.triggerRadius * cp.def.triggerRadius && dy < 2.2) {
         cp.activated = true;
+        cp.activationFlash = 1.0;
         cp.padMat.emissiveIntensity = 2.4;
         cp.crystalMat.emissiveIntensity = 3.6;
+        this.world.particles.emitCheckpointBurst(
+          cp.def.position[0],
+          cp.def.position[1],
+          cp.def.position[2],
+          cp.def.glowColor,
+        );
 
         this.checkpointsReached.add(cp.def.index);
         this.sortedCheckpoints = Array.from(this.checkpointsReached).sort((a, b) => a - b);
@@ -2516,6 +2620,8 @@ export class MonsterWaterEscapeEngine {
     this.audio.dispose();
     this.splashRing.geometry.dispose();
     (this.splashRing.material as THREE.Material).dispose();
+    this.postProcessing?.dispose();
+    this.postProcessing = null;
     this.renderer.dispose();
 
     if (dom.parentElement === this.container) {

@@ -4,18 +4,30 @@ export interface ProceduralTextureSet {
   /** Weathered ancient temple sandstone blocks (light beige / pale brown) for platforms */
   stoneAlbedo: THREE.CanvasTexture;
   stoneBump: THREE.CanvasTexture;
+  stoneNormal: THREE.CanvasTexture;
   stoneRoughness: THREE.CanvasTexture;
   /** Pale warm cream-beige temple flagstone for start deck, bridges, checkpoints & sanctuary */
   cobbleAlbedo: THREE.CanvasTexture;
   cobbleBump: THREE.CanvasTexture;
+  cobbleNormal: THREE.CanvasTexture;
+  cobbleRoughness: THREE.CanvasTexture;
   /** Carved old-temple fluted/ashlar pillar stone (light beige, pale brown, yellowish-gray) */
   templePillarAlbedo: THREE.CanvasTexture;
   templePillarBump: THREE.CanvasTexture;
+  templePillarNormal: THREE.CanvasTexture;
+  templePillarRoughness: THREE.CanvasTexture;
   /** Weathered ancient limestone plinth & underside stone */
   cragAlbedo: THREE.CanvasTexture;
   cragBump: THREE.CanvasTexture;
+  cragNormal: THREE.CanvasTexture;
+  cragRoughness: THREE.CanvasTexture;
+  /** Brushed ancient dark bronze/iron metal PBR maps */
+  ironNormal: THREE.CanvasTexture;
+  ironRoughness: THREE.CanvasTexture;
   /** Industrial/ancient bronze warning stripes for rotating hazard beams */
   hazardBeamAlbedo: THREE.CanvasTexture;
+  hazardBeamNormal: THREE.CanvasTexture;
+  hazardBeamRoughness: THREE.CanvasTexture;
   /** Soft radial glow sprite for checkpoints, portal particles, and evening mist motes */
   glowSprite: THREE.CanvasTexture;
   /** Warm dusk evening sky backdrop with sunset glow, twilight clouds & misty horizon */
@@ -50,6 +62,69 @@ function configureRepeatTexture(
 }
 
 /**
+ * Converts a grayscale height/bump canvas into a tangent-space RGB Normal Map
+ * using a wrapping 3x3 Sobel filter (Linear / NoColorSpace).
+ */
+export function heightCanvasToNormalTexture(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  maxAnisotropy: number,
+  repeatX = 1,
+  repeatY = 1,
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const hCtx = heightCanvas.getContext('2d')!;
+  const src = hCtx.getImageData(0, 0, w, h).data;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const oCtx = outCanvas.getContext('2d')!;
+  const dstImg = oCtx.createImageData(w, h);
+  const dst = dstImg.data;
+
+  const sampleH = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sampleH(x - 1, y - 1);
+      const t = sampleH(x, y - 1);
+      const tr = sampleH(x + 1, y - 1);
+      const l = sampleH(x - 1, y);
+      const r = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1);
+      const b = sampleH(x, y + 1);
+      const br = sampleH(x + 1, y + 1);
+
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
+
+      let nx = -dX * strength;
+      let ny = -dY * strength;
+      let nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+
+  oCtx.putImageData(dstImg, 0, 0);
+  return configureRepeatTexture(outCanvas, false, maxAnisotropy, repeatX, repeatY);
+}
+
+/**
  * Generates weathered ancient temple sandstone / limestone blocks in light beige,
  * pale brown, and yellowish-gray with eroded mortar seams, cracks, and carved edges.
  */
@@ -67,6 +142,7 @@ function createStoneBlockTextures(
 ): {
   albedo: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
 } {
   const size = 512;
@@ -193,6 +269,7 @@ function createStoneBlockTextures(
   return {
     albedo: configureRepeatTexture(albedoCanvas, true, maxAnisotropy, 1, 1),
     bump: configureRepeatTexture(bumpCanvas, false, maxAnisotropy, 1, 1),
+    normal: heightCanvasToNormalTexture(bumpCanvas, 2.2, maxAnisotropy, 1, 1),
     roughness: configureRepeatTexture(roughCanvas, false, maxAnisotropy, 1, 1),
   };
 }
@@ -205,6 +282,8 @@ function createStoneBlockTextures(
 function createOldTemplePillarTextures(maxAnisotropy: number): {
   albedo: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
 } {
   const size = 512;
   const cA = document.createElement('canvas');
@@ -322,9 +401,29 @@ function createOldTemplePillarTextures(maxAnisotropy: number): {
     ctxB.stroke();
   }
 
+  // Roughness map derived from weathering & carved recesses (recessed seams rougher)
+  const cR = document.createElement('canvas');
+  cR.width = size;
+  cR.height = size;
+  const ctxR = cR.getContext('2d')!;
+  ctxR.fillStyle = '#cfcfcf';
+  ctxR.fillRect(0, 0, size, size);
+  for (let d = 0; d < drumCourses; d++) {
+    const y = Math.round(d * drumH);
+    ctxR.fillStyle = '#f2f2f2';
+    ctxR.fillRect(0, y, size, 7);
+  }
+  for (let i = 0; i < 300; i++) {
+    const rv = Math.round(165 + rand() * 75);
+    ctxR.fillStyle = `rgba(${rv}, ${rv}, ${rv}, 0.35)`;
+    ctxR.fillRect(rand() * size, rand() * size, 6 + rand() * 14, 6 + rand() * 14);
+  }
+
   return {
     albedo: configureRepeatTexture(cA, true, maxAnisotropy, 1, 1),
     bump: configureRepeatTexture(cB, false, maxAnisotropy, 1, 1),
+    normal: heightCanvasToNormalTexture(cB, 2.4, maxAnisotropy, 1, 1),
+    roughness: configureRepeatTexture(cR, false, maxAnisotropy, 1, 1),
   };
 }
 
@@ -334,6 +433,8 @@ function createOldTemplePillarTextures(maxAnisotropy: number): {
 function createCragRockTextures(maxAnisotropy: number): {
   albedo: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
 } {
   const size = 256;
   const cA = document.createElement('canvas');
@@ -372,39 +473,132 @@ function createCragRockTextures(maxAnisotropy: number): {
     ctxB.fillRect(x, y, w, h);
   }
 
+  const cR = document.createElement('canvas');
+  cR.width = size;
+  cR.height = size;
+  const ctxR = cR.getContext('2d')!;
+  ctxR.fillStyle = '#e0e0e0';
+  ctxR.fillRect(0, 0, size, size);
+  for (let i = 0; i < 200; i++) {
+    const rv = Math.round(180 + rand() * 68);
+    ctxR.fillStyle = `rgba(${rv}, ${rv}, ${rv}, 0.35)`;
+    ctxR.fillRect(rand() * size, rand() * size, 8 + rand() * 18, 6 + rand() * 12);
+  }
+
   return {
     albedo: configureRepeatTexture(cA, true, maxAnisotropy, 1, 1),
     bump: configureRepeatTexture(cB, false, maxAnisotropy, 1, 1),
+    normal: heightCanvasToNormalTexture(cB, 2.3, maxAnisotropy, 1, 1),
+    roughness: configureRepeatTexture(cR, false, maxAnisotropy, 1, 1),
   };
 }
 
-function createHazardBeamTexture(maxAnisotropy: number): THREE.CanvasTexture {
+function createBrushedIronTextures(maxAnisotropy: number): {
+  normal: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
+} {
+  const size = 256;
+  const cH = document.createElement('canvas');
+  cH.width = size;
+  cH.height = size;
+  const ctxH = cH.getContext('2d')!;
+
+  const cR = document.createElement('canvas');
+  cR.width = size;
+  cR.height = size;
+  const ctxR = cR.getContext('2d')!;
+
+  const rand = seededRand(6421);
+  ctxH.fillStyle = '#808080';
+  ctxH.fillRect(0, 0, size, size);
+  ctxR.fillStyle = '#5a5a5a';
+  ctxR.fillRect(0, 0, size, size);
+
+  // Fine brushed metal grooves + oxidized wear patches
+  for (let y = 0; y < size; y += 2) {
+    const v = Math.round(112 + (rand() - 0.5) * 44);
+    ctxH.fillStyle = `rgb(${v}, ${v}, ${v})`;
+    ctxH.fillRect(0, y, size, 1.5);
+    const rv = Math.round(70 + rand() * 50);
+    ctxR.fillStyle = `rgba(${rv}, ${rv}, ${rv}, 0.45)`;
+    ctxR.fillRect(0, y, size, 1.5);
+  }
+  for (let i = 0; i < 85; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const r = 4 + rand() * 14;
+    ctxH.fillStyle = `rgba(55, 55, 55, ${0.15 + rand() * 0.2})`;
+    ctxH.beginPath();
+    ctxH.arc(x, y, r, 0, Math.PI * 2);
+    ctxH.fill();
+    ctxR.fillStyle = `rgba(185, 185, 185, ${0.22 + rand() * 0.24})`;
+    ctxR.beginPath();
+    ctxR.arc(x, y, r, 0, Math.PI * 2);
+    ctxR.fill();
+  }
+
+  return {
+    normal: heightCanvasToNormalTexture(cH, 1.5, maxAnisotropy, 2, 2),
+    roughness: configureRepeatTexture(cR, false, maxAnisotropy, 2, 2),
+  };
+}
+
+function createHazardBeamTextures(maxAnisotropy: number): {
+  albedo: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
+} {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
+  const hCanvas = document.createElement('canvas');
+  hCanvas.width = size;
+  hCanvas.height = size;
+  const hCtx = hCanvas.getContext('2d')!;
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = size;
+  rCanvas.height = size;
+  const rCtx = rCanvas.getContext('2d')!;
+
   ctx.fillStyle = '#291c18';
   ctx.fillRect(0, 0, size, size);
+  hCtx.fillStyle = '#707070';
+  hCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#929292';
+  rCtx.fillRect(0, 0, size, size);
 
   // High-contrast fiery crimson-amber hazard stripes readable in evening mist
   ctx.fillStyle = '#dc531e';
+  hCtx.fillStyle = '#c8c8c8';
+  rCtx.fillStyle = '#585858';
   for (let i = -size; i < size * 2; i += 44) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i + 18, 0);
-    ctx.lineTo(i - 22, size);
-    ctx.lineTo(i - 40, size);
-    ctx.closePath();
-    ctx.fill();
+    for (const c of [ctx, hCtx, rCtx]) {
+      c.beginPath();
+      c.moveTo(i, 0);
+      c.lineTo(i + 18, 0);
+      c.lineTo(i - 22, size);
+      c.lineTo(i - 40, size);
+      c.closePath();
+      c.fill();
+    }
   }
 
   ctx.strokeStyle = 'rgba(254, 215, 170, 0.65)';
   ctx.lineWidth = 2;
   ctx.strokeRect(2, 2, size - 4, size - 4);
+  hCtx.strokeStyle = '#ffffff';
+  hCtx.lineWidth = 4;
+  hCtx.strokeRect(2, 2, size - 4, size - 4);
 
-  return configureRepeatTexture(canvas, true, maxAnisotropy, 3, 1);
+  return {
+    albedo: configureRepeatTexture(canvas, true, maxAnisotropy, 3, 1),
+    normal: heightCanvasToNormalTexture(hCanvas, 1.8, maxAnisotropy, 3, 1),
+    roughness: configureRepeatTexture(rCanvas, false, maxAnisotropy, 3, 1),
+  };
 }
 
 function createGlowSpriteTexture(): THREE.CanvasTexture {
@@ -546,6 +740,108 @@ function createEveningSkyTexture(): THREE.CanvasTexture {
   return createLevelSkyTexture();
 }
 
+/**
+ * Generates a true High-Dynamic-Range (HalfFloat) procedural Equirectangular HDRI
+ * matching each level's sky, sun radiance (>1.0), horizon scattering, and ground water bounce,
+ * then pre-filters it via PMREMGenerator for accurate PBR specular/diffuse IBL.
+ */
+export function createLevelHdriEnvMap(
+  renderer: THREE.WebGLRenderer,
+  theme: {
+    hemiSkyColor: number;
+    hemiGroundColor: number;
+    sunLightColor: number;
+    rimLightColor: number;
+    fogColor: number;
+    starAlpha: number;
+  },
+  lowPower = false,
+): THREE.Texture {
+  const width = lowPower ? 128 : 256;
+  const height = lowPower ? 64 : 128;
+  const data = new Uint16Array(width * height * 4);
+
+  const skyCol = new THREE.Color(theme.hemiSkyColor);
+  const groundCol = new THREE.Color(theme.hemiGroundColor);
+  const sunCol = new THREE.Color(theme.sunLightColor);
+  const rimCol = new THREE.Color(theme.rimLightColor);
+  const fogCol = new THREE.Color(theme.fogColor);
+
+  // Direction of the main sun light (-42, 54, -56 normalized)
+  const sunDir = new THREE.Vector3(-42, 54, -56).normalize();
+  const rimDir = new THREE.Vector3(48, 24, 52).normalize();
+  const dir = new THREE.Vector3();
+  const pixelCol = new THREE.Color();
+
+  for (let y = 0; y < height; y++) {
+    // v = 0 at bottom (-Y), 1 at top (+Y)
+    const v = (y + 0.5) / height;
+    const phi = (1.0 - v) * Math.PI;
+    const sinPhi = Math.sin(phi);
+    const cosPhi = Math.cos(phi);
+
+    for (let x = 0; x < width; x++) {
+      const u = (x + 0.5) / width;
+      const theta = u * Math.PI * 2.0;
+
+      dir.set(-sinPhi * Math.sin(theta), cosPhi, -sinPhi * Math.cos(theta)).normalize();
+
+      if (dir.y >= 0) {
+        // Upper sky dome: blend horizon fog into zenith sky + cool rim gradient
+        const horizonFactor = Math.pow(1.0 - dir.y, 2.4);
+        pixelCol.copy(skyCol).multiplyScalar(0.58).lerp(fogCol, horizonFactor * 0.85);
+        // Subtle twilight zenith deepening
+        const zenithTint = Math.pow(dir.y, 1.4) * 0.35;
+        pixelCol.lerp(rimCol, zenithTint);
+      } else {
+        // Lower hemisphere: deep water / temple bounce light
+        const depthFactor = Math.min(1.0, -dir.y * 2.2);
+        pixelCol.copy(fogCol).multiplyScalar(0.75).lerp(groundCol.clone().multiplyScalar(0.55), depthFactor);
+      }
+
+      // High-dynamic-range sun disk + atmospheric bloom corona
+      const sunDot = Math.max(0, dir.dot(sunDir));
+      const sunCorona = Math.pow(sunDot, 10.0) * 1.9 + Math.pow(sunDot, 120.0) * 11.5;
+      pixelCol.r += sunCol.r * sunCorona;
+      pixelCol.g += sunCol.g * sunCorona;
+      pixelCol.b += sunCol.b * sunCorona;
+
+      // Secondary studio/moonlight rim highlight lobe for crisp metal speculars
+      const rimDot = Math.max(0, dir.dot(rimDir));
+      const rimLobe = Math.pow(rimDot, 14.0) * 1.25;
+      pixelCol.r += rimCol.r * rimLobe;
+      pixelCol.g += rimCol.g * rimLobe;
+      pixelCol.b += rimCol.b * rimLobe;
+
+      const idx = (y * width + x) * 4;
+      data[idx] = THREE.DataUtils.toHalfFloat(Math.min(18.0, pixelCol.r));
+      data[idx + 1] = THREE.DataUtils.toHalfFloat(Math.min(18.0, pixelCol.g));
+      data[idx + 2] = THREE.DataUtils.toHalfFloat(Math.min(18.0, pixelCol.b));
+      data[idx + 3] = THREE.DataUtils.toHalfFloat(1.0);
+    }
+  }
+
+  const hdrTex = new THREE.DataTexture(
+    data,
+    width,
+    height,
+    THREE.RGBAFormat,
+    THREE.HalfFloatType,
+  );
+  hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+  hdrTex.magFilter = THREE.LinearFilter;
+  hdrTex.minFilter = THREE.LinearFilter;
+  hdrTex.generateMipmaps = false;
+  hdrTex.needsUpdate = true;
+
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  pmremGenerator.compileEquirectangularShader();
+  const envTarget = pmremGenerator.fromEquirectangular(hdrTex);
+  hdrTex.dispose();
+  pmremGenerator.dispose();
+  return envTarget.texture;
+}
+
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
   // Ancient temple sandstone blocks (pale brown / yellowish-gray) for parkour stones
   const stone = createStoneBlockTextures(maxAnisotropy, {
@@ -571,35 +867,57 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   const templePillar = createOldTemplePillarTextures(maxAnisotropy);
   const crag = createCragRockTextures(maxAnisotropy);
-  const hazardBeamAlbedo = createHazardBeamTexture(maxAnisotropy);
+  const iron = createBrushedIronTextures(maxAnisotropy);
+  const hazardBeam = createHazardBeamTextures(maxAnisotropy);
   const glowSprite = createGlowSpriteTexture();
   const skyTexture = createEveningSkyTexture();
 
   return {
     stoneAlbedo: stone.albedo,
     stoneBump: stone.bump,
+    stoneNormal: stone.normal,
     stoneRoughness: stone.roughness,
     cobbleAlbedo: cobble.albedo,
     cobbleBump: cobble.bump,
+    cobbleNormal: cobble.normal,
+    cobbleRoughness: cobble.roughness,
     templePillarAlbedo: templePillar.albedo,
     templePillarBump: templePillar.bump,
+    templePillarNormal: templePillar.normal,
+    templePillarRoughness: templePillar.roughness,
     cragAlbedo: crag.albedo,
     cragBump: crag.bump,
-    hazardBeamAlbedo,
+    cragNormal: crag.normal,
+    cragRoughness: crag.roughness,
+    ironNormal: iron.normal,
+    ironRoughness: iron.roughness,
+    hazardBeamAlbedo: hazardBeam.albedo,
+    hazardBeamNormal: hazardBeam.normal,
+    hazardBeamRoughness: hazardBeam.roughness,
     glowSprite,
     skyTexture,
     dispose: () => {
       stone.albedo.dispose();
       stone.bump.dispose();
+      stone.normal.dispose();
       stone.roughness.dispose();
       cobble.albedo.dispose();
       cobble.bump.dispose();
+      cobble.normal.dispose();
       cobble.roughness.dispose();
       templePillar.albedo.dispose();
       templePillar.bump.dispose();
+      templePillar.normal.dispose();
+      templePillar.roughness.dispose();
       crag.albedo.dispose();
       crag.bump.dispose();
-      hazardBeamAlbedo.dispose();
+      crag.normal.dispose();
+      crag.roughness.dispose();
+      iron.normal.dispose();
+      iron.roughness.dispose();
+      hazardBeam.albedo.dispose();
+      hazardBeam.normal.dispose();
+      hazardBeam.roughness.dispose();
       glowSprite.dispose();
       skyTexture.dispose();
     },

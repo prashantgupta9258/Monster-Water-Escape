@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { LEVELS } from './levels';
-import { createLevelSkyTexture, ProceduralTextureSet } from './textures';
 import { mergeMeshesByMaterial } from './meshBatch';
+import { GameParticleSystem } from './particles';
+import { PlanarWaterReflector } from './planarReflection';
+import {
+  createLevelHdriEnvMap,
+  createLevelSkyTexture,
+  ProceduralTextureSet,
+} from './textures';
 import {
   CheckpointDef,
   LevelDefinition,
@@ -52,15 +58,16 @@ export function createWorldLightingRig(
   scene.add(eveningSun.target);
   if (!isSoftwareGl) {
     eveningSun.castShadow = true;
-    eveningSun.shadow.mapSize.set(1024, 1024);
+    eveningSun.shadow.mapSize.set(2048, 2048);
     eveningSun.shadow.camera.near = 6;
-    eveningSun.shadow.camera.far = 215;
-    eveningSun.shadow.camera.left = -64;
-    eveningSun.shadow.camera.right = 64;
-    eveningSun.shadow.camera.top = 64;
-    eveningSun.shadow.camera.bottom = -64;
-    eveningSun.shadow.bias = -0.0005;
-    eveningSun.shadow.normalBias = 0.03;
+    eveningSun.shadow.camera.far = 195;
+    eveningSun.shadow.camera.left = -54;
+    eveningSun.shadow.camera.right = 54;
+    eveningSun.shadow.camera.top = 54;
+    eveningSun.shadow.camera.bottom = -54;
+    eveningSun.shadow.radius = 3.5;
+    eveningSun.shadow.bias = -0.0004;
+    eveningSun.shadow.normalBias = 0.025;
   }
   scene.add(eveningSun);
 
@@ -84,8 +91,13 @@ export function applyWorldAtmosphere(
   lights: WorldLightingRig,
   theme: LevelTheme,
   skyTexture: THREE.CanvasTexture,
+  envMap: THREE.Texture | null = null,
 ): void {
   scene.background = skyTexture;
+  if (envMap) {
+    scene.environment = envMap;
+    scene.environmentIntensity = 1.05;
+  }
   lights.fog.color.setHex(theme.fogColor);
   lights.fog.density = theme.fogDensity;
   if (scene.fog !== lights.fog) {
@@ -109,6 +121,7 @@ export function applyWorldAtmosphere(
 export interface BuiltWorld {
   worldRoot: THREE.Group;
   skyTexture: THREE.CanvasTexture;
+  envMap: THREE.Texture | null;
   platforms: RuntimePlatform[];
   rotators: RuntimeRotator[];
   checkpoints: RuntimeCheckpoint[];
@@ -116,8 +129,11 @@ export interface BuiltWorld {
   ladders: RuntimeLadder[];
   solidColliders: SolidCollider[];
   waterUniforms: { uTime: { value: number } };
-  mistParticles: THREE.Points;
-  mistBaseY: Float32Array;
+  particles: GameParticleSystem;
+  reflector: PlanarWaterReflector;
+  waterMesh: THREE.Mesh;
+  renderReflection: (renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) => void;
+  setReflectionEnabled: (enabled: boolean) => void;
   updateShadowFocus: (x: number, z: number) => void;
   update: (elapsed: number, dt: number) => void;
   dispose: () => void;
@@ -179,13 +195,15 @@ function createTempleCylinderGeometry(
 }
 
 /**
- * Ultra-fast dedicated opaque DEEP GREENISH-BLUE animated water ShaderMaterial (~18 ALU/px vs 120+ PBR ALU/px)
- * with smooth vertex waves, deep abyssal ocean-teal shading, evening sun sheen, and exact FogExp2 integration.
- * Designed for locked 60 FPS on mobile/tablet and 120+ FPS on desktop.
+ * Animated deep-water ShaderMaterial integrated with Real-Time Planar Reflection,
+ * wave-normal UV distortion, physically-based Schlick Fresnel mirror blending,
+ * HDR sun specular glints, and exact exponential horizon fog.
  */
 function createDeepGreenBlueWaterMaterial(
   waterUniforms: { uTime: { value: number } },
   theme: LevelTheme,
+  reflector: PlanarWaterReflector,
+  hasReflection: boolean,
 ): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -198,12 +216,18 @@ function createDeepGreenBlueWaterMaterial(
       uCrestColor: { value: new THREE.Vector3(...theme.waterCrestRgb) },
       uRippleColor: { value: new THREE.Vector3(...theme.waterRippleRgb) },
       uSpecColor: { value: new THREE.Vector3(...theme.waterSpecRgb) },
+      uReflectionMap: { value: reflector.renderTarget.texture },
+      uTextureMatrix: { value: reflector.textureMatrix },
+      uHasReflection: { value: hasReflection ? 1.0 : 0.0 },
     },
     vertexShader: `
       uniform float uTime;
+      uniform mat4 uTextureMatrix;
+
       varying vec3 vWorldPos;
       varying float vWaveHeight;
       varying float vFogDepth;
+      varying vec4 vReflectCoord;
 
       void main() {
         vec4 wpInit = modelMatrix * vec4(position, 1.0);
@@ -221,6 +245,7 @@ function createDeepGreenBlueWaterMaterial(
         vWorldPos = worldPosition.xyz;
         vWaveHeight = waveH;
         vFogDepth = -mvPosition.z;
+        vReflectCoord = uTextureMatrix * worldPosition;
 
         gl_Position = projectionMatrix * mvPosition;
       }
@@ -235,27 +260,45 @@ function createDeepGreenBlueWaterMaterial(
       uniform vec3 uCrestColor;
       uniform vec3 uRippleColor;
       uniform vec3 uSpecColor;
+      uniform sampler2D uReflectionMap;
+      uniform float uHasReflection;
 
       varying vec3 vWorldPos;
       varying float vWaveHeight;
       varying float vFogDepth;
+      varying vec4 vReflectCoord;
 
       void main() {
         float rA = sin(vWorldPos.x * 0.72 + vWorldPos.z * 0.58 + uTime * 1.3);
         float rB = cos(vWorldPos.x * 0.64 - vWorldPos.z * 0.88 - uTime * 1.0);
+        float rC = sin(vWorldPos.x * 1.35 - vWorldPos.z * 1.12 + uTime * 1.85);
         float ripple = smoothstep(0.52, 0.95, rA * rB);
 
         float crestMix = clamp((vWaveHeight + 0.2) * 2.45, 0.0, 1.0);
-        vec3 col = mix(uTroughColor, uMidColor, smoothstep(0.0, 0.55, crestMix));
-        col = mix(col, uCrestColor, smoothstep(0.52, 1.0, crestMix));
+        vec3 baseWater = mix(uTroughColor, uMidColor, smoothstep(0.0, 0.55, crestMix));
+        baseWater = mix(baseWater, uCrestColor, smoothstep(0.52, 1.0, crestMix));
 
         vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        vec3 approxNorm = normalize(vec3(rA * 0.14, 1.0, rB * 0.14));
-        vec3 halfVec = normalize(uSunDir + viewDir);
-        float spec = pow(max(dot(approxNorm, halfVec), 0.0), 28.0);
+        vec3 approxNorm = normalize(vec3(rA * 0.12 + rC * 0.05, 1.0, rB * 0.12 - rC * 0.05));
+        float ndotv = clamp(dot(approxNorm, viewDir), 0.0, 1.0);
+        float fresnel = 0.06 + 0.82 * pow(1.0 - ndotv, 3.2);
 
-        col += uRippleColor * ripple;
-        col += uSpecColor * spec * 0.55;
+        vec3 col = baseWater + uRippleColor * ripple;
+
+        if (uHasReflection > 0.5 && vReflectCoord.w > 0.001) {
+          vec2 reflUv = vReflectCoord.xy / vReflectCoord.w;
+          reflUv += vec2(approxNorm.x, approxNorm.z) * 0.045;
+          reflUv = clamp(reflUv, vec2(0.002), vec2(0.998));
+          vec3 planarRefl = texture2D(uReflectionMap, reflUv).rgb;
+          col = mix(col, planarRefl, fresnel * 0.74);
+        } else {
+          col = mix(col, uFogColor * 0.88, fresnel * 0.45);
+        }
+
+        vec3 halfVec = normalize(uSunDir + viewDir);
+        float specTight = pow(max(dot(approxNorm, halfVec), 0.0), 64.0);
+        float specBroad = pow(max(dot(approxNorm, halfVec), 0.0), 16.0);
+        col += uSpecColor * (specTight * 1.45 + specBroad * 0.35);
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
@@ -509,10 +552,12 @@ function buildFloatingPlatform(
 
   // Starting platform directional guide chevrons oriented toward startYaw
   if (def.kind === 'start') {
-    const arrowMat = new THREE.MeshLambertMaterial({
+    const arrowMat = new THREE.MeshStandardMaterial({
       color: 0xfde68a,
       emissive: 0xd97706,
-      emissiveIntensity: 1.35,
+      emissiveIntensity: 1.75,
+      roughness: 0.3,
+      metalness: 0.15,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -770,10 +815,12 @@ function buildRotatingObstacles(
 ): RuntimeRotator[] {
   const result: RuntimeRotator[] = [];
 
-  const tipGlowMat = new THREE.MeshLambertMaterial({
+  const tipGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfef08a,
     emissive: 0xea580c,
-    emissiveIntensity: 1.5,
+    emissiveIntensity: 2.35,
+    roughness: 0.25,
+    metalness: 0.2,
   });
   const basePlinthGeo = new THREE.CylinderGeometry(0.54, 0.66, 0.32, 10);
   const crownGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.28, 8);
@@ -1179,12 +1226,326 @@ function buildFinalPortal(
   };
 }
 
+/**
+ * Builds Volumetric Sun God-Ray Shafts & Low-Lying Volumetric Basin Height-Fog
+ * using custom GLSL Fresnel-softened additive shaders and animated procedural mist.
+ */
+function buildVolumetricAtmosphere(
+  root: THREE.Group,
+  level: LevelDefinition,
+  sunOffset: THREE.Vector3,
+  isSoftwareGl: boolean,
+  disposables: Array<{ dispose: () => void }>,
+): { volumetricTimeUniform: { value: number } } {
+  const volumetricTimeUniform = { value: 0 };
+  const theme = level.theme;
+  const surfaceY = level.waterConfig.surfaceY;
+
+  // 1. Volumetric Light Shafts descending from the sun direction through temple colonnade
+  const shaftGeo = new THREE.CylinderGeometry(1.8, 11.5, 68, 16, 1, true);
+  const shaftMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: volumetricTimeUniform,
+      uColor: { value: new THREE.Color(theme.sunLightColor) },
+      uIntensity: { value: level.id === 2 ? 0.16 : 0.22 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vNormalView = normalize(normalMatrix * normal);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform float uIntensity;
+
+      varying vec2 vUv;
+      varying vec3 vNormalView;
+      varying vec3 vViewPos;
+
+      void main() {
+        vec3 V = normalize(vViewPos);
+        vec3 N = normalize(vNormalView);
+        // Grazing-angle fade prevents hard cylinder silhouettes
+        float edgeFade = pow(abs(dot(N, V)), 1.75);
+        // Fade softly at top and bottom of light column
+        float vertFade = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.35, vUv.y);
+        // Animated atmospheric dust streaks drifting across the light shaft
+        float streak = 0.65 + 0.35 * sin(vUv.x * 18.8495 + uTime * 0.45) * cos(vUv.y * 8.0 - uTime * 0.3);
+        float alpha = edgeFade * vertFade * streak * uIntensity;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(uColor * (1.15 + streak * 0.3), alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+  disposables.push(shaftGeo, shaftMat);
+
+  const sunDir = sunOffset.clone().normalize();
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const beamQuat = new THREE.Quaternion().setFromUnitVectors(upVec, sunDir);
+
+  const shaftCount = isSoftwareGl ? 6 : 12;
+  const shaftRadiusSpread = 78;
+  for (let i = 0; i < shaftCount; i++) {
+    const angle = (i / shaftCount) * Math.PI * 2 + 0.35;
+    const dist = 24 + (i % 3) * 28;
+    const mesh = new THREE.Mesh(shaftGeo, shaftMat);
+    mesh.position.set(
+      Math.cos(angle) * dist + (i % 2 === 0 ? 6 : -6),
+      surfaceY + 28,
+      Math.sin(angle) * dist + 14,
+    );
+    mesh.quaternion.copy(beamQuat);
+    const s = 0.85 + (i % 4) * 0.22;
+    mesh.scale.set(s, 1.0, s);
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    root.add(mesh);
+  }
+  void shaftRadiusSpread;
+
+  // 2. Low-Lying Volumetric Basin Height-Fog Layer hovering over the water
+  const mistPlaneGeo = new THREE.PlaneGeometry(340, 340, 1, 1);
+  mistPlaneGeo.rotateX(-Math.PI / 2);
+  const mistMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: volumetricTimeUniform,
+      uColor: { value: new THREE.Color(theme.mistColor) },
+      uOpacity: { value: Math.min(0.32, theme.mistOpacity * 0.95) },
+    },
+    vertexShader: `
+      varying vec3 vWorldPos;
+      varying float vDist;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vec4 mvp = viewMatrix * wp;
+        vWorldPos = wp.xyz;
+        vDist = -mvp.z;
+        gl_Position = projectionMatrix * mvp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec3 vWorldPos;
+      varying float vDist;
+
+      float hash21(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        vec2 uv1 = vWorldPos.xz * 0.022 + vec2(uTime * 0.028, uTime * 0.016);
+        vec2 uv2 = vWorldPos.xz * 0.052 - vec2(uTime * 0.018, -uTime * 0.024);
+        float n = vnoise(uv1) * 0.62 + vnoise(uv2) * 0.38;
+        float wisps = smoothstep(0.32, 0.85, n);
+        float nearFade = smoothstep(5.0, 26.0, vDist);
+        float farFade = 1.0 - smoothstep(105.0, 165.0, vDist);
+        float alpha = wisps * nearFade * farFade * uOpacity;
+        if (alpha < 0.005) discard;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+  });
+  disposables.push(mistPlaneGeo, mistMat);
+
+  for (const hOff of [0.55, 2.25]) {
+    const mistLayer = new THREE.Mesh(mistPlaneGeo, mistMat);
+    mistLayer.position.y = surfaceY + hOff;
+    mistLayer.matrixAutoUpdate = false;
+    mistLayer.updateMatrix();
+    root.add(mistLayer);
+  }
+
+  return { volumetricTimeUniform };
+}
+
+/**
+ * Step 8: Procedural Instancing — Scatters weathered fallen temple drum fragments,
+ * carved ruins boulders, and level-themed crystalline/basalt perimeter spires via
+ * THREE.InstancedMesh with per-instance color variation & computeBoundingSphere().
+ */
+function buildProceduralInstancedProps(
+  root: THREE.Group,
+  level: LevelDefinition,
+  stoneMat: THREE.Material,
+  cragMat: THREE.Material,
+  disposables: Array<{ dispose: () => void }>,
+): void {
+  const surfaceY = level.waterConfig.surfaceY;
+  const bounds = level.waterConfig.monsterPatrolBounds;
+  let seed = 7717 + level.id * 419;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Avoid placing props directly inside platforms or columns
+  const isClearSpot = (x: number, z: number, minPad: number): boolean => {
+    for (let i = 0; i < level.platforms.length; i++) {
+      const p = level.platforms[i];
+      if (p.position[1] > 4.5) continue;
+      const hx = p.size[0] * 0.5 + minPad;
+      const hz = p.size[2] * 0.5 + minPad;
+      if (Math.abs(x - p.position[0]) < hx && Math.abs(z - p.position[2]) < hz) {
+        return false;
+      }
+    }
+    for (let i = 0; i < level.columns.length; i++) {
+      const c = level.columns[i];
+      const hw = c.width * 0.7 + minPad;
+      if (Math.abs(x - c.x) < hw && Math.abs(z - c.z) < hw) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // 1. Instanced Weathered Fallen Temple Drum Fragments & Sandstone Boulders
+  const drumGeo = new THREE.CylinderGeometry(1.0, 1.15, 1.1, 8);
+  const drumCount = 135;
+  const drumInst = new THREE.InstancedMesh(drumGeo, stoneMat, drumCount);
+  drumInst.castShadow = false;
+  drumInst.receiveShadow = true;
+
+  const dummy = new THREE.Object3D();
+  const baseColor = new THREE.Color(level.theme.stoneTint);
+  const tintColor = new THREE.Color();
+
+  let placedDrums = 0;
+  for (let attempt = 0; attempt < 480 && placedDrums < drumCount; attempt++) {
+    // Concentrate gracefully near column bases & outer temple basin rings
+    const col = level.columns[attempt % level.columns.length];
+    const nearCol = attempt % 3 !== 0 && col;
+    const x = nearCol
+      ? col.x + (rand() - 0.5) * 22
+      : THREE.MathUtils.lerp(bounds.minX + 6, bounds.maxX - 6, rand());
+    const z = nearCol
+      ? col.z + (rand() - 0.5) * 22
+      : THREE.MathUtils.lerp(bounds.minZ + 6, bounds.maxZ - 6, rand());
+
+    if (!isClearSpot(x, z, 3.2)) continue;
+
+    const sXZ = 0.75 + rand() * 1.45;
+    const sY = 0.45 + rand() * 1.15;
+    dummy.position.set(x, surfaceY - 0.12 + sY * 0.28, z);
+    dummy.rotation.set((rand() - 0.5) * 0.42, rand() * Math.PI * 2, (rand() - 0.5) * 0.42);
+    dummy.scale.set(sXZ, sY, sXZ);
+    dummy.updateMatrix();
+    drumInst.setMatrixAt(placedDrums, dummy.matrix);
+
+    tintColor.copy(baseColor).offsetHSL((rand() - 0.5) * 0.03, (rand() - 0.5) * 0.08, (rand() - 0.5) * 0.12);
+    drumInst.setColorAt(placedDrums, tintColor);
+    placedDrums++;
+  }
+  drumInst.count = placedDrums;
+  drumInst.instanceMatrix.needsUpdate = true;
+  if (drumInst.instanceColor) drumInst.instanceColor.needsUpdate = true;
+  drumInst.computeBoundingSphere();
+  drumInst.matrixAutoUpdate = false;
+  drumInst.updateMatrix();
+  root.add(drumInst);
+  disposables.push(drumGeo, drumInst);
+
+  // 2. Instanced Emergent Basalt / Crystal / Obelisk Spires around outer basin perimeter
+  const spireGeo = new THREE.ConeGeometry(0.95, 4.2, level.id === 4 ? 6 : 5);
+  const spireCount = 110;
+  const spireMat =
+    level.id === 4
+      ? new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          emissive: 0x0284c7,
+          emissiveIntensity: 1.35,
+          roughness: 0.22,
+          metalness: 0.35,
+        })
+      : level.id === 3
+        ? new THREE.MeshStandardMaterial({
+            color: 0x5c3a2e,
+            emissive: 0x9a3412,
+            emissiveIntensity: 0.65,
+            roughness: 0.72,
+            metalness: 0.2,
+          })
+        : cragMat;
+
+  const spireInst = new THREE.InstancedMesh(spireGeo, spireMat, spireCount);
+  spireInst.castShadow = false;
+  spireInst.receiveShadow = true;
+
+  let placedSpires = 0;
+  for (let attempt = 0; attempt < 420 && placedSpires < spireCount; attempt++) {
+    const angle = rand() * Math.PI * 2;
+    const dist = 56 + rand() * 125;
+    const x = Math.cos(angle) * dist;
+    const z = Math.sin(angle) * dist;
+    if (
+      Math.abs(x) > bounds.maxX - 4 ||
+      Math.abs(z) > bounds.maxZ - 4 ||
+      !isClearSpot(x, z, 3.6)
+    ) {
+      continue;
+    }
+
+    const sW = 0.65 + rand() * 1.1;
+    const sH = 0.6 + rand() * 1.55;
+    dummy.position.set(x, surfaceY + sH * 1.15 - 0.8, z);
+    dummy.rotation.set((rand() - 0.5) * 0.32, rand() * Math.PI * 2, (rand() - 0.5) * 0.32);
+    dummy.scale.set(sW, sH, sW);
+    dummy.updateMatrix();
+    spireInst.setMatrixAt(placedSpires, dummy.matrix);
+
+    const tone = 0.8 + rand() * 0.36;
+    tintColor.setRGB(tone, tone, tone);
+    spireInst.setColorAt(placedSpires, tintColor);
+    placedSpires++;
+  }
+  spireInst.count = placedSpires;
+  spireInst.instanceMatrix.needsUpdate = true;
+  if (spireInst.instanceColor) spireInst.instanceColor.needsUpdate = true;
+  spireInst.computeBoundingSphere();
+  spireInst.matrixAutoUpdate = false;
+  spireInst.updateMatrix();
+  root.add(spireInst);
+  disposables.push(spireGeo, spireInst);
+  if (spireMat !== cragMat) {
+    disposables.push(spireMat);
+  }
+}
+
 export function buildHorrorObbyWorld(
   scene: THREE.Scene,
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
   level: LevelDefinition = LEVELS[0],
   sharedLights?: WorldLightingRig,
+  renderer?: THREE.WebGLRenderer,
 ): BuiltWorld {
   const disposables: Array<{ dispose: () => void }> = [];
   const solidColliders: SolidCollider[] = [];
@@ -1194,40 +1555,76 @@ export function buildHorrorObbyWorld(
   const theme = level.theme;
   const waterConfig = level.waterConfig;
 
-  // === 1. LEVEL-THEMED ATMOSPHERE SKY & FOG ===
+  // === 1. LEVEL-THEMED ATMOSPHERE SKY, HDRI IBL & FOG ===
   const levelSkyTex = createLevelSkyTexture(theme, isSoftwareGl);
   disposables.push(levelSkyTex);
 
+  let levelEnvMap: THREE.Texture | null = null;
+  if (renderer) {
+    levelEnvMap = createLevelHdriEnvMap(renderer, theme, isSoftwareGl);
+    disposables.push(levelEnvMap);
+  }
+
   // === 2. LEVEL-THEMED LIGHTING RIG ===
   const activeLights = sharedLights ?? createWorldLightingRig(scene, isSoftwareGl, theme);
-  applyWorldAtmosphere(scene, activeLights, theme, levelSkyTex);
+  applyWorldAtmosphere(scene, activeLights, theme, levelSkyTex, levelEnvMap);
   const eveningSun = activeLights.eveningSun;
   const sunOffset = activeLights.sunOffset;
 
-  // === 3. SHARED FAST LEVEL-THEMED MATERIALS ===
-  const stoneMat = new THREE.MeshLambertMaterial({
+  // === 3. FULL PBR LEVEL-THEMED MATERIALS (Albedo + Normal + Roughness + HDRI IBL) ===
+  const stoneMat = new THREE.MeshStandardMaterial({
     color: theme.stoneTint,
     map: textures.stoneAlbedo,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: textures.stoneRoughness,
+    roughness: 0.9,
+    metalness: 0.04,
+    envMapIntensity: 0.85,
   });
 
-  const cobbleMat = new THREE.MeshLambertMaterial({
+  const cobbleMat = new THREE.MeshStandardMaterial({
     color: theme.cobbleTint,
     map: textures.cobbleAlbedo,
+    normalMap: textures.cobbleNormal,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughnessMap: textures.cobbleRoughness,
+    roughness: 0.84,
+    metalness: 0.06,
+    envMapIntensity: 0.92,
   });
 
-  const templeBeigeMat = new THREE.MeshLambertMaterial({
+  const templeBeigeMat = new THREE.MeshStandardMaterial({
     color: theme.pillarTints[0],
     map: textures.templePillarAlbedo,
+    normalMap: textures.templePillarNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: textures.templePillarRoughness,
+    roughness: 0.85,
+    metalness: 0.05,
+    envMapIntensity: 0.9,
   });
 
-  const templePaleBrownMat = new THREE.MeshLambertMaterial({
+  const templePaleBrownMat = new THREE.MeshStandardMaterial({
     color: theme.pillarTints[1],
     map: textures.templePillarAlbedo,
+    normalMap: textures.templePillarNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: textures.templePillarRoughness,
+    roughness: 0.86,
+    metalness: 0.05,
+    envMapIntensity: 0.9,
   });
 
-  const templeYellowGrayMat = new THREE.MeshLambertMaterial({
+  const templeYellowGrayMat = new THREE.MeshStandardMaterial({
     color: theme.pillarTints[2],
     map: textures.templePillarAlbedo,
+    normalMap: textures.templePillarNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: textures.templePillarRoughness,
+    roughness: 0.87,
+    metalness: 0.05,
+    envMapIntensity: 0.9,
   });
 
   const templePillarMats: THREE.Material[] = [
@@ -1236,41 +1633,73 @@ export function buildHorrorObbyWorld(
     templeYellowGrayMat,
   ];
 
-  const templeTrimMat = new THREE.MeshLambertMaterial({
+  const templeTrimMat = new THREE.MeshStandardMaterial({
     color: theme.trimTint,
     map: textures.cobbleAlbedo,
+    normalMap: textures.cobbleNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughness: 0.76,
+    metalness: 0.08,
+    envMapIntensity: 0.95,
   });
 
-  const cragMat = new THREE.MeshLambertMaterial({
+  const cragMat = new THREE.MeshStandardMaterial({
     color: theme.cragTint,
     map: textures.cragAlbedo,
+    normalMap: textures.cragNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: textures.cragRoughness,
+    roughness: 0.94,
+    metalness: 0.03,
+    envMapIntensity: 0.8,
   });
 
   const ironMat = isSoftwareGl
-    ? new THREE.MeshLambertMaterial({ color: 0x4e4238 })
-    : new THREE.MeshStandardMaterial({
+    ? new THREE.MeshStandardMaterial({
         color: 0x4e4238,
-        roughness: 0.42,
-        metalness: 0.74,
+        normalMap: textures.ironNormal,
+        roughnessMap: textures.ironRoughness,
+        roughness: 0.36,
+        metalness: 0.82,
+      })
+    : new THREE.MeshPhysicalMaterial({
+        color: 0x4e4238,
+        normalMap: textures.ironNormal,
+        roughnessMap: textures.ironRoughness,
+        roughness: 0.34,
+        metalness: 0.86,
+        clearcoat: 0.25,
+        clearcoatRoughness: 0.35,
+        anisotropy: 0.45,
+        envMapIntensity: 1.25,
       });
 
-  const hazardMat = isSoftwareGl
-    ? new THREE.MeshLambertMaterial({ color: 0xf8fafc, map: textures.hazardBeamAlbedo })
-    : new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
-        map: textures.hazardBeamAlbedo,
-        roughness: 0.38,
-        metalness: 0.48,
-      });
-
-  const lanternGlowMat = new THREE.MeshBasicMaterial({
-    color: theme.lanternColor,
+  const hazardMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    map: textures.hazardBeamAlbedo,
+    normalMap: textures.hazardBeamNormal,
+    roughnessMap: textures.hazardBeamRoughness,
+    roughness: 0.36,
+    metalness: 0.52,
+    emissive: 0x3b1204,
+    emissiveIntensity: 0.42,
+    envMapIntensity: 1.15,
   });
 
-  const safeTrimMat = new THREE.MeshLambertMaterial({
+  const lanternGlowMat = new THREE.MeshStandardMaterial({
+    color: theme.lanternColor,
+    emissive: theme.lanternColor,
+    emissiveIntensity: 3.1,
+    roughness: 0.2,
+    metalness: 0.1,
+  });
+
+  const safeTrimMat = new THREE.MeshStandardMaterial({
     color: theme.safeTrimColor,
     emissive: theme.safeTrimEmissive,
-    emissiveIntensity: 0.36,
+    emissiveIntensity: 0.62,
+    roughness: 0.55,
+    metalness: 0.18,
   });
 
   const postGeo = new THREE.BoxGeometry(0.32, 1.3, 0.32);
@@ -1294,11 +1723,21 @@ export function buildHorrorObbyWorld(
     lanternCoreGeo,
   );
 
-  // === 4. ULTRA-FAST ANIMATED THEMED WATER ===
+  // === 4. REAL-TIME PLANAR REFLECTION + ANIMATED THEMED WATER ===
   const waterUniforms = { uTime: { value: 0 } };
-  const waterSegs = isSoftwareGl ? 18 : 30;
+  const reflectorRes = isSoftwareGl ? 128 : 512;
+  const reflector = new PlanarWaterReflector(waterConfig.surfaceY, reflectorRes);
+  reflector.enabled = !isSoftwareGl;
+  disposables.push(reflector);
+
+  const waterSegs = isSoftwareGl ? 18 : 34;
   const waterGeo = new THREE.PlaneGeometry(waterConfig.extent, waterConfig.extent, waterSegs, waterSegs);
-  const waterMat = createDeepGreenBlueWaterMaterial(waterUniforms, theme);
+  const waterMat = createDeepGreenBlueWaterMaterial(
+    waterUniforms,
+    theme,
+    reflector,
+    !isSoftwareGl,
+  );
   const waterMesh = new THREE.Mesh(waterGeo, waterMat);
   waterMesh.rotation.x = -Math.PI / 2;
   waterMesh.position.y = waterConfig.surfaceY;
@@ -1500,31 +1939,27 @@ export function buildHorrorObbyWorld(
     disposables,
   );
 
-  // === 10. DRIFTING LEVEL-THEMED MIST MOTES OVER THE WATER ===
-  const mistCount = 130;
-  const mistPos = new Float32Array(mistCount * 3);
-  const mistBaseY = new Float32Array(mistCount);
-  for (let i = 0; i < mistCount; i++) {
-    mistPos[i * 3] = (Math.random() - 0.5) * 280;
-    const by = 0.8 + Math.random() * 16.0;
-    mistPos[i * 3 + 1] = by;
-    mistBaseY[i] = by;
-    mistPos[i * 3 + 2] = (Math.random() - 0.5) * 280;
-  }
-  const mistGeo = new THREE.BufferGeometry();
-  mistGeo.setAttribute('position', new THREE.BufferAttribute(mistPos, 3));
-  const mistMat = new THREE.PointsMaterial({
-    color: theme.mistColor,
-    map: textures.glowSprite,
-    size: 1.15,
-    transparent: true,
-    opacity: theme.mistOpacity,
-    depthWrite: false,
-    blending: THREE.NormalBlending,
-  });
-  const mistParticles = new THREE.Points(mistGeo, mistMat);
-  worldRoot.add(mistParticles);
-  disposables.push(mistGeo, mistMat);
+  // === 10. PROCEDURAL INSTANCED ENVIRONMENTAL PROPS ===
+  buildProceduralInstancedProps(worldRoot, level, stoneMat, cragMat, disposables);
+
+  // === 11. VOLUMETRIC FOG LAYER & GOD-RAY LIGHT SHAFTS ===
+  const { volumetricTimeUniform } = buildVolumetricAtmosphere(
+    worldRoot,
+    level,
+    sunOffset,
+    isSoftwareGl,
+    disposables,
+  );
+
+  // === 12. DUAL-LAYER GPU & BURST PARTICLE SYSTEM ===
+  const particles = new GameParticleSystem(
+    textures.glowSprite,
+    theme,
+    level.id,
+    isSoftwareGl,
+  );
+  worldRoot.add(particles.group);
+  disposables.push(particles);
 
   // Pre-filter moving platforms so per-frame update iterates only ~16 slabs instead of ~796
   const movingPlatformsList: RuntimePlatform[] = [];
@@ -1546,9 +1981,23 @@ export function buildHorrorObbyWorld(
     eveningSun.position.set(snapX + sunOffset.x, sunOffset.y, snapZ + sunOffset.z);
   };
 
+  const renderReflection = (
+    activeRenderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+  ) => {
+    reflector.render(activeRenderer, scene, camera, waterMesh);
+  };
+
+  const setReflectionEnabled = (enabled: boolean) => {
+    const active = enabled && !isSoftwareGl;
+    reflector.enabled = active;
+    waterMat.uniforms.uHasReflection.value = active ? 1.0 : 0.0;
+  };
+
   // Per-frame animation loop (zero per-frame GC allocations & zero GPU buffer re-uploads)
   const update = (elapsed: number, dt: number) => {
     waterUniforms.uTime.value = elapsed;
+    volumetricTimeUniform.value = elapsed;
 
     // 1. Animate moving platforms & record frame deltas
     for (let i = 0; i < movingPlatformsList.length; i++) {
@@ -1613,9 +2062,8 @@ export function buildHorrorObbyWorld(
     portal.particles.rotation.z = elapsed * 0.72;
     portal.particles.rotation.y = Math.sin(elapsed * 0.85) * 0.22;
 
-    // 5. Drifting evening mist motes
-    mistParticles.position.y = Math.sin(elapsed * 0.75) * 0.4;
-    mistParticles.rotation.y = elapsed * 0.01;
+    // 5. Update Dual-Layer Particle System (GPU ambient + pooled dynamic bursts)
+    particles.update(elapsed, dt);
   };
 
   const dispose = () => {
@@ -1628,6 +2076,7 @@ export function buildHorrorObbyWorld(
   return {
     worldRoot,
     skyTexture: levelSkyTex,
+    envMap: levelEnvMap,
     platforms,
     rotators,
     checkpoints,
@@ -1635,8 +2084,11 @@ export function buildHorrorObbyWorld(
     ladders: [],
     solidColliders,
     waterUniforms,
-    mistParticles,
-    mistBaseY,
+    particles,
+    reflector,
+    waterMesh,
+    renderReflection,
+    setReflectionEnabled,
     updateShadowFocus,
     update,
     dispose,
