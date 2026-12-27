@@ -39,6 +39,7 @@ export function createWorldLightingRig(
   scene: THREE.Scene,
   isSoftwareGl: boolean,
   theme: LevelTheme,
+  lowPowerGpu = isSoftwareGl,
 ): WorldLightingRig {
   const fog = new THREE.FogExp2(theme.fogColor, theme.fogDensity);
   scene.fog = fog;
@@ -58,14 +59,15 @@ export function createWorldLightingRig(
   scene.add(eveningSun.target);
   if (!isSoftwareGl) {
     eveningSun.castShadow = true;
-    eveningSun.shadow.mapSize.set(2048, 2048);
+    const shadowRes = lowPowerGpu ? 1024 : 1536;
+    eveningSun.shadow.mapSize.set(shadowRes, shadowRes);
     eveningSun.shadow.camera.near = 6;
-    eveningSun.shadow.camera.far = 195;
-    eveningSun.shadow.camera.left = -54;
-    eveningSun.shadow.camera.right = 54;
-    eveningSun.shadow.camera.top = 54;
-    eveningSun.shadow.camera.bottom = -54;
-    eveningSun.shadow.radius = 3.5;
+    eveningSun.shadow.camera.far = 175;
+    eveningSun.shadow.camera.left = -44;
+    eveningSun.shadow.camera.right = 44;
+    eveningSun.shadow.camera.top = 44;
+    eveningSun.shadow.camera.bottom = -44;
+    eveningSun.shadow.radius = 2.0;
     eveningSun.shadow.bias = -0.0004;
     eveningSun.shadow.normalBias = 0.025;
   }
@@ -134,6 +136,7 @@ export interface BuiltWorld {
   waterMesh: THREE.Mesh;
   renderReflection: (renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera) => void;
   setReflectionEnabled: (enabled: boolean) => void;
+  setVolumetricEnabled: (enabled: boolean) => void;
   updateShadowFocus: (x: number, z: number) => void;
   update: (elapsed: number, dt: number) => void;
   dispose: () => void;
@@ -1235,14 +1238,16 @@ function buildVolumetricAtmosphere(
   level: LevelDefinition,
   sunOffset: THREE.Vector3,
   isSoftwareGl: boolean,
+  lowPowerGpu: boolean,
   disposables: Array<{ dispose: () => void }>,
-): { volumetricTimeUniform: { value: number } } {
+): { volumetricTimeUniform: { value: number }; volumetricGroup: THREE.Group } {
   const volumetricTimeUniform = { value: 0 };
+  const volumetricGroup = new THREE.Group();
   const theme = level.theme;
   const surfaceY = level.waterConfig.surfaceY;
 
   // 1. Volumetric Light Shafts descending from the sun direction through temple colonnade
-  const shaftGeo = new THREE.CylinderGeometry(1.8, 11.5, 68, 16, 1, true);
+  const shaftGeo = new THREE.CylinderGeometry(1.8, 11.5, 68, 12, 1, true);
   const shaftMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: volumetricTimeUniform,
@@ -1274,14 +1279,11 @@ function buildVolumetricAtmosphere(
       void main() {
         vec3 V = normalize(vViewPos);
         vec3 N = normalize(vNormalView);
-        // Grazing-angle fade prevents hard cylinder silhouettes
         float edgeFade = pow(abs(dot(N, V)), 1.75);
-        // Fade softly at top and bottom of light column
         float vertFade = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.35, vUv.y);
-        // Animated atmospheric dust streaks drifting across the light shaft
         float streak = 0.65 + 0.35 * sin(vUv.x * 18.8495 + uTime * 0.45) * cos(vUv.y * 8.0 - uTime * 0.3);
         float alpha = edgeFade * vertFade * streak * uIntensity;
-        if (alpha < 0.004) discard;
+        if (alpha < 0.005) discard;
         gl_FragColor = vec4(uColor * (1.15 + streak * 0.3), alpha);
       }
     `,
@@ -1296,8 +1298,7 @@ function buildVolumetricAtmosphere(
   const upVec = new THREE.Vector3(0, 1, 0);
   const beamQuat = new THREE.Quaternion().setFromUnitVectors(upVec, sunDir);
 
-  const shaftCount = isSoftwareGl ? 6 : 12;
-  const shaftRadiusSpread = 78;
+  const shaftCount = isSoftwareGl ? 5 : lowPowerGpu ? 6 : 8;
   for (let i = 0; i < shaftCount; i++) {
     const angle = (i / shaftCount) * Math.PI * 2 + 0.35;
     const dist = 24 + (i % 3) * 28;
@@ -1308,22 +1309,21 @@ function buildVolumetricAtmosphere(
       Math.sin(angle) * dist + 14,
     );
     mesh.quaternion.copy(beamQuat);
-    const s = 0.85 + (i % 4) * 0.22;
+    const s = 0.88 + (i % 4) * 0.22;
     mesh.scale.set(s, 1.0, s);
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
-    root.add(mesh);
+    volumetricGroup.add(mesh);
   }
-  void shaftRadiusSpread;
 
-  // 2. Low-Lying Volumetric Basin Height-Fog Layer hovering over the water
+  // 2. Single fast Low-Lying Volumetric Basin Height-Fog Layer hovering over the water
   const mistPlaneGeo = new THREE.PlaneGeometry(340, 340, 1, 1);
   mistPlaneGeo.rotateX(-Math.PI / 2);
   const mistMat = new THREE.ShaderMaterial({
     uniforms: {
       uTime: volumetricTimeUniform,
       uColor: { value: new THREE.Color(theme.mistColor) },
-      uOpacity: { value: Math.min(0.32, theme.mistOpacity * 0.95) },
+      uOpacity: { value: Math.min(0.36, theme.mistOpacity * 1.15) },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -1343,30 +1343,16 @@ function buildVolumetricAtmosphere(
       varying vec3 vWorldPos;
       varying float vDist;
 
-      float hash21(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-      }
-
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-
       void main() {
-        vec2 uv1 = vWorldPos.xz * 0.022 + vec2(uTime * 0.028, uTime * 0.016);
-        vec2 uv2 = vWorldPos.xz * 0.052 - vec2(uTime * 0.018, -uTime * 0.024);
-        float n = vnoise(uv1) * 0.62 + vnoise(uv2) * 0.38;
-        float wisps = smoothstep(0.32, 0.85, n);
+        vec2 p1 = vWorldPos.xz * 0.036 + vec2(uTime * 0.05, uTime * 0.03);
+        vec2 p2 = vWorldPos.xz * 0.068 - vec2(uTime * 0.04, -uTime * 0.045);
+        float w1 = sin(p1.x) * cos(p1.y) * 0.5 + 0.5;
+        float w2 = sin(p2.x + p2.y * 0.7) * cos(p2.y - p2.x * 0.6) * 0.5 + 0.5;
+        float wisps = smoothstep(0.28, 0.86, w1 * 0.6 + w2 * 0.4);
         float nearFade = smoothstep(5.0, 26.0, vDist);
         float farFade = 1.0 - smoothstep(105.0, 165.0, vDist);
         float alpha = wisps * nearFade * farFade * uOpacity;
-        if (alpha < 0.005) discard;
+        if (alpha < 0.006) discard;
         gl_FragColor = vec4(uColor, alpha);
       }
     `,
@@ -1375,15 +1361,14 @@ function buildVolumetricAtmosphere(
   });
   disposables.push(mistPlaneGeo, mistMat);
 
-  for (const hOff of [0.55, 2.25]) {
-    const mistLayer = new THREE.Mesh(mistPlaneGeo, mistMat);
-    mistLayer.position.y = surfaceY + hOff;
-    mistLayer.matrixAutoUpdate = false;
-    mistLayer.updateMatrix();
-    root.add(mistLayer);
-  }
+  const mistLayer = new THREE.Mesh(mistPlaneGeo, mistMat);
+  mistLayer.position.y = surfaceY + 0.85;
+  mistLayer.matrixAutoUpdate = false;
+  mistLayer.updateMatrix();
+  volumetricGroup.add(mistLayer);
 
-  return { volumetricTimeUniform };
+  root.add(volumetricGroup);
+  return { volumetricTimeUniform, volumetricGroup };
 }
 
 /**
@@ -1396,6 +1381,7 @@ function buildProceduralInstancedProps(
   level: LevelDefinition,
   stoneMat: THREE.Material,
   cragMat: THREE.Material,
+  lowPowerGpu: boolean,
   disposables: Array<{ dispose: () => void }>,
 ): void {
   const surfaceY = level.waterConfig.surfaceY;
@@ -1497,7 +1483,7 @@ function buildProceduralInstancedProps(
 
   const spireInst = new THREE.InstancedMesh(spireGeo, spireMat, spireCount);
   spireInst.castShadow = false;
-  spireInst.receiveShadow = true;
+  spireInst.receiveShadow = !lowPowerGpu;
 
   let placedSpires = 0;
   for (let attempt = 0; attempt < 420 && placedSpires < spireCount; attempt++) {
@@ -1546,6 +1532,7 @@ export function buildHorrorObbyWorld(
   level: LevelDefinition = LEVELS[0],
   sharedLights?: WorldLightingRig,
   renderer?: THREE.WebGLRenderer,
+  lowPowerGpu = isSoftwareGl,
 ): BuiltWorld {
   const disposables: Array<{ dispose: () => void }> = [];
   const solidColliders: SolidCollider[] = [];
@@ -1654,25 +1641,27 @@ export function buildHorrorObbyWorld(
     envMapIntensity: 0.8,
   });
 
-  const ironMat = isSoftwareGl
-    ? new THREE.MeshStandardMaterial({
-        color: 0x4e4238,
-        normalMap: textures.ironNormal,
-        roughnessMap: textures.ironRoughness,
-        roughness: 0.36,
-        metalness: 0.82,
-      })
-    : new THREE.MeshPhysicalMaterial({
-        color: 0x4e4238,
-        normalMap: textures.ironNormal,
-        roughnessMap: textures.ironRoughness,
-        roughness: 0.34,
-        metalness: 0.86,
-        clearcoat: 0.25,
-        clearcoatRoughness: 0.35,
-        anisotropy: 0.45,
-        envMapIntensity: 1.25,
-      });
+  const ironMat =
+    isSoftwareGl || lowPowerGpu
+      ? new THREE.MeshStandardMaterial({
+          color: 0x4e4238,
+          normalMap: textures.ironNormal,
+          roughnessMap: textures.ironRoughness,
+          roughness: 0.36,
+          metalness: 0.82,
+          envMapIntensity: 1.15,
+        })
+      : new THREE.MeshPhysicalMaterial({
+          color: 0x4e4238,
+          normalMap: textures.ironNormal,
+          roughnessMap: textures.ironRoughness,
+          roughness: 0.34,
+          metalness: 0.86,
+          clearcoat: 0.25,
+          clearcoatRoughness: 0.35,
+          anisotropy: 0.45,
+          envMapIntensity: 1.25,
+        });
 
   const hazardMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
@@ -1725,12 +1714,12 @@ export function buildHorrorObbyWorld(
 
   // === 4. REAL-TIME PLANAR REFLECTION + ANIMATED THEMED WATER ===
   const waterUniforms = { uTime: { value: 0 } };
-  const reflectorRes = isSoftwareGl ? 128 : 512;
+  const reflectorRes = isSoftwareGl ? 128 : lowPowerGpu ? 256 : 384;
   const reflector = new PlanarWaterReflector(waterConfig.surfaceY, reflectorRes);
   reflector.enabled = !isSoftwareGl;
   disposables.push(reflector);
 
-  const waterSegs = isSoftwareGl ? 18 : 34;
+  const waterSegs = isSoftwareGl ? 16 : lowPowerGpu ? 22 : 30;
   const waterGeo = new THREE.PlaneGeometry(waterConfig.extent, waterConfig.extent, waterSegs, waterSegs);
   const waterMat = createDeepGreenBlueWaterMaterial(
     waterUniforms,
@@ -1940,14 +1929,15 @@ export function buildHorrorObbyWorld(
   );
 
   // === 10. PROCEDURAL INSTANCED ENVIRONMENTAL PROPS ===
-  buildProceduralInstancedProps(worldRoot, level, stoneMat, cragMat, disposables);
+  buildProceduralInstancedProps(worldRoot, level, stoneMat, cragMat, lowPowerGpu, disposables);
 
   // === 11. VOLUMETRIC FOG LAYER & GOD-RAY LIGHT SHAFTS ===
-  const { volumetricTimeUniform } = buildVolumetricAtmosphere(
+  const { volumetricTimeUniform, volumetricGroup } = buildVolumetricAtmosphere(
     worldRoot,
     level,
     sunOffset,
     isSoftwareGl,
+    lowPowerGpu,
     disposables,
   );
 
@@ -1956,10 +1946,13 @@ export function buildHorrorObbyWorld(
     textures.glowSprite,
     theme,
     level.id,
-    isSoftwareGl,
+    isSoftwareGl || lowPowerGpu,
   );
   worldRoot.add(particles.group);
   disposables.push(particles);
+
+  const reflectionSkipObjects: THREE.Object3D[] = [volumetricGroup, particles.group];
+  const reflectionInterval = lowPowerGpu ? 4 : 3;
 
   // Pre-filter moving platforms so per-frame update iterates only ~16 slabs instead of ~796
   const movingPlatformsList: RuntimePlatform[] = [];
@@ -1985,13 +1978,25 @@ export function buildHorrorObbyWorld(
     activeRenderer: THREE.WebGLRenderer,
     camera: THREE.PerspectiveCamera,
   ) => {
-    reflector.render(activeRenderer, scene, camera, waterMesh);
+    reflector.render(
+      activeRenderer,
+      scene,
+      camera,
+      waterMesh,
+      reflectionSkipObjects,
+      reflectionInterval,
+    );
   };
 
   const setReflectionEnabled = (enabled: boolean) => {
     const active = enabled && !isSoftwareGl;
     reflector.enabled = active;
+    if (active) reflector.invalidate();
     waterMat.uniforms.uHasReflection.value = active ? 1.0 : 0.0;
+  };
+
+  const setVolumetricEnabled = (enabled: boolean) => {
+    volumetricGroup.visible = enabled;
   };
 
   // Per-frame animation loop (zero per-frame GC allocations & zero GPU buffer re-uploads)
@@ -2089,6 +2094,7 @@ export function buildHorrorObbyWorld(
     waterMesh,
     renderReflection,
     setReflectionEnabled,
+    setVolumetricEnabled,
     updateShadowFocus,
     update,
     dispose,

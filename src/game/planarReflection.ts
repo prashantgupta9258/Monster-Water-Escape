@@ -3,7 +3,7 @@ import * as THREE from 'three';
 /**
  * Real-time Planar Water Reflection helper using a virtual mirrored PerspectiveCamera
  * and oblique near-plane clipping (matching Three.js Reflector geometry math),
- * integrated cleanly into custom wave-distorted water shaders.
+ * with frame-throttled updates and transparent-FX exclusion for 150+ FPS performance.
  */
 export class PlanarWaterReflector {
   public readonly renderTarget: THREE.WebGLRenderTarget;
@@ -23,8 +23,10 @@ export class PlanarWaterReflector {
   private readonly virtualCamera = new THREE.PerspectiveCamera();
 
   private readonly planeY: number;
+  private frameSkipCounter = 0;
+  private hasRenderedOnce = false;
 
-  constructor(planeY: number, resolution = 512) {
+  constructor(planeY: number, resolution = 384) {
     this.planeY = planeY;
     this.renderTarget = new THREE.WebGLRenderTarget(resolution, resolution, {
       minFilter: THREE.LinearFilter,
@@ -35,11 +37,18 @@ export class PlanarWaterReflector {
     this.renderTarget.texture.generateMipmaps = false;
   }
 
+  public invalidate(): void {
+    this.hasRenderedOnce = false;
+    this.frameSkipCounter = 0;
+  }
+
   public render(
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     camera: THREE.PerspectiveCamera,
     waterMesh: THREE.Mesh,
+    skipObjects?: THREE.Object3D[],
+    updateInterval = 3,
   ): void {
     if (!this.enabled) return;
 
@@ -77,7 +86,8 @@ export class PlanarWaterReflector {
     this.virtualCamera.updateMatrixWorld();
     this.virtualCamera.projectionMatrix.copy(camera.projectionMatrix);
 
-    // Build projective texture matrix for sampling reflection in water fragment shader
+    // Always keep projective texture matrix synced to current camera pose
+    // so even throttled reflection frames track camera rotation smoothly at 150+ FPS
     this.textureMatrix.set(
       0.5, 0.0, 0.0, 0.5,
       0.0, 0.5, 0.0, 0.5,
@@ -86,6 +96,15 @@ export class PlanarWaterReflector {
     );
     this.textureMatrix.multiply(this.virtualCamera.projectionMatrix);
     this.textureMatrix.multiply(this.virtualCamera.matrixWorldInverse);
+
+    // Throttle full-scene reflection re-renders (water ripples mask 40-50Hz updates seamlessly)
+    if (this.hasRenderedOnce && updateInterval > 1) {
+      this.frameSkipCounter = (this.frameSkipCounter + 1) % updateInterval;
+      if (this.frameSkipCounter !== 0) {
+        return;
+      }
+    }
+    this.hasRenderedOnce = true;
 
     // Apply oblique near-plane clipping so underwater geometry never leaks into reflection
     this.reflectorPlane.setFromNormalAndCoplanarPoint(
@@ -120,12 +139,22 @@ export class PlanarWaterReflector {
 
     const currentRenderTarget = renderer.getRenderTarget();
     const currentShadowAutoUpdate = renderer.shadowMap.autoUpdate;
+    const currentShadowNeedsUpdate = renderer.shadowMap.needsUpdate;
     const currentXrEnabled = renderer.xr.enabled;
     const wasVisible = waterMesh.visible;
 
     waterMesh.visible = false;
+    const prevSkipVis: boolean[] = [];
+    if (skipObjects) {
+      for (let i = 0; i < skipObjects.length; i++) {
+        prevSkipVis[i] = skipObjects[i].visible;
+        skipObjects[i].visible = false;
+      }
+    }
+
     renderer.xr.enabled = false;
     renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = false;
 
     renderer.setRenderTarget(this.renderTarget);
     renderer.state.buffers.depth.setMask(true);
@@ -133,8 +162,14 @@ export class PlanarWaterReflector {
     renderer.render(scene, this.virtualCamera);
 
     waterMesh.visible = wasVisible;
+    if (skipObjects) {
+      for (let i = 0; i < skipObjects.length; i++) {
+        skipObjects[i].visible = prevSkipVis[i];
+      }
+    }
     renderer.xr.enabled = currentXrEnabled;
     renderer.shadowMap.autoUpdate = currentShadowAutoUpdate;
+    renderer.shadowMap.needsUpdate = currentShadowNeedsUpdate;
     renderer.setRenderTarget(currentRenderTarget);
   }
 

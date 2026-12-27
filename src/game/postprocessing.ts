@@ -1,26 +1,26 @@
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { LevelTheme } from './types';
 
 /**
- * Cinematic Color Grading & Atmospheric Vignette GLSL Shader
- * Performs Lift-Gamma-Gain shadow/highlight tinting, S-curve filmic contrast,
- * saturation tuning, and subtle underwater/damage edge feedback in linear HDR space.
+ * Combined Cinematic Color Grading + ACES Filmic Tone Mapping + sRGB Output Shader.
+ * Merges color grading, vignette, underwater/danger edge feedback, ACES filmic curve,
+ * and linear->sRGB encoding into ONE full-screen pass (saving an entire OutputPass).
  */
-const CinematicColorGradingShader = {
+const CinematicColorGradingOutputShader = {
   uniforms: {
     tDiffuse: { value: null },
     uShadowTint: { value: new THREE.Vector3(0.95, 1.0, 1.05) },
     uHighlightTint: { value: new THREE.Vector3(1.06, 1.0, 0.94) },
     uContrast: { value: 1.08 },
     uSaturation: { value: 1.12 },
+    uExposure: { value: 1.12 },
     uVignetteStrength: { value: 0.34 },
     uVignetteColor: { value: new THREE.Vector3(0.03, 0.04, 0.08) },
-    uChromaticShift: { value: 0.0008 },
+    uChromaticShift: { value: 0.0007 },
     uUnderwaterMix: { value: 0.0 },
     uDangerMix: { value: 0.0 },
   },
@@ -37,6 +37,7 @@ const CinematicColorGradingShader = {
     uniform vec3 uHighlightTint;
     uniform float uContrast;
     uniform float uSaturation;
+    uniform float uExposure;
     uniform float uVignetteStrength;
     uniform vec3 uVignetteColor;
     uniform float uChromaticShift;
@@ -45,17 +46,34 @@ const CinematicColorGradingShader = {
 
     varying vec2 vUv;
 
+    // Fast Stephen Hill / Narkowicz ACES Filmic approximation in linear HDR space
+    vec3 acesFilmic(vec3 x) {
+      x *= 0.6 * uExposure;
+      const float a = 2.51;
+      const float b = 0.03;
+      const float c = 2.43;
+      const float d = 0.59;
+      const float e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+
+    vec3 linearToSRGB(vec3 c) {
+      return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+    }
+
     void main() {
       vec2 centered = vUv - 0.5;
       float dist = length(centered);
 
-      // Subtle lens chromatic fringe at screen corners (intensified on impacts)
-      vec2 caOffset = centered * uChromaticShift * (0.4 + dist * 1.8);
       vec4 baseSample = texture2D(tDiffuse, vUv);
-      float r = texture2D(tDiffuse, vUv - caOffset).r;
-      float g = baseSample.g;
-      float b = texture2D(tDiffuse, vUv + caOffset).b;
-      vec3 col = vec3(r, g, b);
+      vec3 col = baseSample.rgb;
+
+      // Skip extra RGB texture taps during calm gameplay for maximum GPU fill-rate
+      if (uChromaticShift > 0.0012) {
+        vec2 caOffset = centered * uChromaticShift * (0.4 + dist * 1.8);
+        col.r = texture2D(tDiffuse, vUv - caOffset).r;
+        col.b = texture2D(tDiffuse, vUv + caOffset).b;
+      }
 
       // Luminance-weighted shadow/highlight split toning
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -75,13 +93,16 @@ const CinematicColorGradingShader = {
         col = mix(col, waterGrade, uUnderwaterMix * 0.65);
       }
 
+      // ACES Filmic tone map + sRGB output
+      col = linearToSRGB(acesFilmic(col));
+
       // Danger red edge pulse when caught
       if (uDangerMix > 0.001) {
         float edgeDanger = smoothstep(0.28, 0.78, dist) * uDangerMix;
-        col = mix(col, vec3(0.95, 0.12, 0.14), edgeDanger * 0.52);
+        col = mix(col, vec3(0.92, 0.14, 0.16), edgeDanger * 0.52);
       }
 
-      // Soft cinematic vignette
+      // Soft cinematic vignette in display space
       float vig = smoothstep(0.42, 0.96, dist * 1.15);
       col = mix(col, uVignetteColor, vig * uVignetteStrength);
 
@@ -95,8 +116,8 @@ export class WorldPostProcessing {
   private readonly renderPass: RenderPass;
   public readonly bloomPass: UnrealBloomPass;
   private readonly gradingPass: ShaderPass;
-  private readonly outputPass: OutputPass;
   private readonly renderTarget: THREE.WebGLRenderTarget;
+  private readonly bloomScale: number;
 
   private underwaterLerp = 0;
   private dangerLerp = 0;
@@ -113,9 +134,10 @@ export class WorldPostProcessing {
     const rtW = Math.max(1, Math.round(width * pixelRatio));
     const rtH = Math.max(1, Math.round(height * pixelRatio));
 
+    // samples: 0 eliminates costly HalfFloat MSAA resolve on tile GPUs for 150+ FPS
     this.renderTarget = new THREE.WebGLRenderTarget(rtW, rtH, {
       type: THREE.HalfFloatType,
-      samples: lowPowerGpu ? 0 : 4,
+      samples: 0,
     });
 
     this.composer = new EffectComposer(renderer, this.renderTarget);
@@ -125,59 +147,55 @@ export class WorldPostProcessing {
     this.renderPass = new RenderPass(scene, camera);
     this.composer.addPass(this.renderPass);
 
-    // Emissive Bloom: only HDR emissive values > threshold (0.94) glow smoothly
-    const bloomScale = lowPowerGpu ? 0.5 : 1.0;
+    // Keep bloom pyramid at reduced resolution (massive GPU fill-rate savings)
+    this.bloomScale = lowPowerGpu ? 0.25 : 0.42;
+    const bloomW = Math.max(64, Math.round(rtW * this.bloomScale));
+    const bloomH = Math.max(64, Math.round(rtH * this.bloomScale));
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, width * bloomScale), Math.max(1, height * bloomScale)),
-      lowPowerGpu ? 0.38 : 0.48, // strength
-      0.54, // radius
-      0.94, // threshold
+      new THREE.Vector2(bloomW, bloomH),
+      lowPowerGpu ? 0.36 : 0.46, // strength
+      0.52, // radius
+      0.95, // threshold
     );
+    this.bloomPass.setSize(bloomW, bloomH);
     this.composer.addPass(this.bloomPass);
 
-    // Cinematic Color Grading Pass
-    this.gradingPass = new ShaderPass(CinematicColorGradingShader);
+    // Single combined Color Grading + ACES Filmic + sRGB pass (replaces separate OutputPass)
+    this.gradingPass = new ShaderPass(CinematicColorGradingOutputShader);
+    this.gradingPass.uniforms.uExposure.value = renderer.toneMappingExposure || 1.12;
     this.composer.addPass(this.gradingPass);
-
-    // Final ACES Filmic Tone Mapping + sRGB Output Pass
-    this.outputPass = new OutputPass();
-    this.composer.addPass(this.outputPass);
   }
 
   public setLevelTheme(levelId: number, theme: LevelTheme): void {
     const u = this.gradingPass.uniforms;
     if (levelId === 1) {
-      // Warm golden-hour dusk amber highlights + deep cool twilight shadows
       u.uShadowTint.value.set(0.92, 0.98, 1.08);
       u.uHighlightTint.value.set(1.08, 1.0, 0.9);
       u.uContrast.value = 1.07;
       u.uSaturation.value = 1.12;
       u.uVignetteColor.value.set(0.05, 0.04, 0.07);
-      this.bloomPass.strength = 0.44;
+      this.bloomPass.strength = 0.42;
     } else if (levelId === 2) {
-      // Moonlit cobalt shadows + icy silver-cyan highlights
       u.uShadowTint.value.set(0.86, 0.94, 1.16);
       u.uHighlightTint.value.set(0.95, 1.03, 1.1);
       u.uContrast.value = 1.11;
       u.uSaturation.value = 1.1;
       u.uVignetteColor.value.set(0.02, 0.03, 0.08);
-      this.bloomPass.strength = 0.5;
+      this.bloomPass.strength = 0.46;
     } else if (levelId === 3) {
-      // Volcanic ember highlights + smoky obsidian shadows
       u.uShadowTint.value.set(0.96, 0.9, 0.94);
       u.uHighlightTint.value.set(1.14, 0.96, 0.84);
       u.uContrast.value = 1.13;
       u.uSaturation.value = 1.16;
       u.uVignetteColor.value.set(0.08, 0.02, 0.02);
-      this.bloomPass.strength = 0.54;
+      this.bloomPass.strength = 0.5;
     } else {
-      // Astral bioluminescent violet-teal grading
       u.uShadowTint.value.set(0.9, 0.92, 1.14);
       u.uHighlightTint.value.set(1.04, 0.98, 1.12);
       u.uContrast.value = 1.1;
       u.uSaturation.value = 1.18;
       u.uVignetteColor.value.set(0.03, 0.02, 0.08);
-      this.bloomPass.strength = 0.52;
+      this.bloomPass.strength = 0.48;
     }
     void theme;
   }
@@ -207,7 +225,9 @@ export class WorldPostProcessing {
   public setSize(width: number, height: number, pixelRatio: number): void {
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(width, height);
-    this.bloomPass.resolution.set(width, height);
+    const bloomW = Math.max(64, Math.round(width * pixelRatio * this.bloomScale));
+    const bloomH = Math.max(64, Math.round(height * pixelRatio * this.bloomScale));
+    this.bloomPass.setSize(bloomW, bloomH);
   }
 
   public render(): void {
