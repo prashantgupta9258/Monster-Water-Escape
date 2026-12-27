@@ -308,7 +308,7 @@ export class MonsterWaterEscapeEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.isSoftwareGl ? 1.08 : 1.12;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     if (this.renderer.shadowMap.enabled) {
       // Refresh shadow map smoothly while main viewport renders at full display rate
       this.renderer.shadowMap.autoUpdate = false;
